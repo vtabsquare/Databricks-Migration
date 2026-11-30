@@ -1512,6 +1512,7 @@ function AppInner({
     stageStep: number;
     activeEnv?: string;
     isFullChain?: boolean;
+    isCrossEnvPromotion?: boolean;
     bronzePassed: number;
     bronzeTotal: number;
     silverPassed: number;
@@ -1552,11 +1553,13 @@ function AppInner({
     const initialTotal = medArts.length || 0;
 
     const isFullChain = overlayTitleLower.includes("full chain") || overlayTitleLower.includes("master");
+    const isCrossEnvPromotion = overlayTitleLower.includes("promoting across environments");
+    const isMultiEnv = isFullChain || isCrossEnvPromotion;
     const explicitEnv = overlayTitleLower.includes("prod")
       ? "prod"
       : overlayTitleLower.includes("uat")
         ? "uat"
-        : overlayTitleLower.includes("test")
+        : overlayTitleLower.includes("test") || isCrossEnvPromotion
           ? "test"
           : "dev";
 
@@ -1567,7 +1570,7 @@ function AppInner({
       progressPct: 6,
       stageStep: 1,
       activeEnv: explicitEnv.toUpperCase(),
-      isFullChain,
+      isFullChain: isMultiEnv,
       bronzePassed: 0,
       bronzeTotal,
       silverPassed: 0,
@@ -1575,9 +1578,11 @@ function AppInner({
       goldPassed: 0,
       goldTotal,
       reconciling: false,
-      currentAction: isFullChain
-        ? "Initializing Full Chain execution (DEV → TEST → UAT → PROD)..."
-        : `Initializing Databricks ${explicitEnv.toUpperCase()} Unity Catalog & execution plan...`,
+      currentAction: isCrossEnvPromotion
+        ? "Initializing Automated Promotion (TEST → UAT → PROD)..."
+        : isFullChain
+          ? "Initializing Full Chain execution (DEV → TEST → UAT → PROD)..."
+          : `Initializing Databricks ${explicitEnv.toUpperCase()} Unity Catalog & execution plan...`,
       logs: [],
     });
 
@@ -1589,7 +1594,16 @@ function AppInner({
     const pollStatus = async () => {
       try {
         let activeEnv = explicitEnv;
-        if (isFullChain) {
+        if (isCrossEnvPromotion) {
+          const autoRes: any = await requestApi(`/projects/${pid}/automated-promotion/current`).catch(() => null);
+          if (cancelled) return;
+          const curStage = String(
+            autoRes?.run?.current_stage || autoRes?.run?.current_environment || ""
+          ).toUpperCase();
+          if (curStage.includes("PROD")) activeEnv = "prod";
+          else if (curStage.includes("UAT")) activeEnv = "uat";
+          else activeEnv = "test";
+        } else if (isFullChain) {
           const masterLatest: any = await requestApi(`/projects/${pid}/master-migration/latest`).catch(() => null);
           if (cancelled) return;
           const curStage = String(masterLatest?.execution?.current_stage || "").toUpperCase();
@@ -1621,9 +1635,13 @@ function AppInner({
           const logRes: any = await requestApi(`/projects/${pid}/promotions/${activeEnv}/logs?limit=300`).catch(() => null);
           if (cancelled) return;
           if (logRes?.logs) {
-            const rawLogs = logRes.logs;
-            const runLogs = statusRes.run_id ? rawLogs.filter((l: any) => l.run_id === statusRes.run_id) : rawLogs;
-            logs = runLogs.length > 0 ? runLogs : rawLogs;
+            const targetEnvUpper = activeEnv.toUpperCase();
+            const envLogs = logRes.logs.filter(
+              (l: any) => !l.environment || String(l.environment).toUpperCase() === targetEnvUpper
+            );
+            logs = statusRes.run_id
+              ? envLogs.filter((l: any) => l.run_id === statusRes.run_id)
+              : envLogs;
           }
         }
 
@@ -1672,6 +1690,7 @@ function AppInner({
         const bPassed = passedBronzeIds.size;
         const sPassed = passedSilverIds.size;
         const gPassed = passedGoldIds.size;
+        passedCount = Math.max(passedCount, bPassed + sPassed + gPassed);
         const totalCount = initialTotal || statusRes.total_objects || Math.max(passedCount, 1);
 
         // Weighted 4-Stage Progress:
@@ -1698,8 +1717,14 @@ function AppInner({
           stageStep = 4;
         }
 
-        const envIndex = activeEnv === "prod" ? 3 : activeEnv === "uat" ? 2 : activeEnv === "test" ? 1 : 0;
-        const overallPct = isFullChain ? Math.min(99, envIndex * 25 + Math.round(progressPct * 0.25)) : progressPct;
+        let overallPct = progressPct;
+        if (isCrossEnvPromotion) {
+          const promoIdx = activeEnv === "prod" ? 2 : activeEnv === "uat" ? 1 : 0;
+          overallPct = Math.min(99, Math.round(promoIdx * 33.3 + progressPct * 0.333));
+        } else if (isFullChain) {
+          const envIndex = activeEnv === "prod" ? 3 : activeEnv === "uat" ? 2 : activeEnv === "test" ? 1 : 0;
+          overallPct = Math.min(99, envIndex * 25 + Math.round(progressPct * 0.25));
+        }
 
         const lastLog = displayLogs[displayLogs.length - 1];
         const details = lastLog?.details || {};
@@ -1709,7 +1734,7 @@ function AppInner({
             ? `${lastLog.status === "PASSED" ? "Completed" : "Executing"} ${details.layer || ""} ${lastLog.target_fqn}`.trim()
             : lastLog?.message) ||
           `Executing Delta Lake pipelines & reconciliation on Databricks ${activeEnv.toUpperCase()}...`;
-        const currentAction = isFullChain ? `[${activeEnv.toUpperCase()}] ${rawAction}` : rawAction;
+        const currentAction = isMultiEnv ? `[${activeEnv.toUpperCase()}] ${rawAction}` : rawAction;
 
         setDeployLiveFeed({
           run_id: statusRes.run_id,
@@ -1720,7 +1745,8 @@ function AppInner({
           overallPct,
           stageStep,
           activeEnv: activeEnv.toUpperCase(),
-          isFullChain,
+          isFullChain: isMultiEnv,
+          isCrossEnvPromotion,
           bronzePassed: bPassed,
           bronzeTotal,
           silverPassed: sPassed,
@@ -14658,23 +14684,9 @@ function AppInner({
                         ? (deployLiveFeed.overallPct ?? deployLiveFeed.progressPct)
                         : deployLiveFeed.progressPct;
                       const curOrder = deployLiveFeed.stageStep;
-                      const totalArts = Math.max(1, deployLiveFeed.total || 16);
-                      const initialEstSec = Math.max(
-                        deployLiveFeed.isFullChain ? 180 : 60,
-                        totalArts * (deployLiveFeed.isFullChain ? 28 : 8)
-                      );
-                      const estTotalSec =
-                        pct > 10 && deployElapsedSec >= 4
-                          ? Math.max(deployElapsedSec + 5, Math.round((deployElapsedSec / pct) * 100))
-                          : initialEstSec;
-                      const remainingSec = Math.max(0, estTotalSec - deployElapsedSec);
-                      const rHrs = Math.floor(remainingSec / 3600);
-                      const rMins = Math.floor((remainingSec % 3600) / 60);
-                      const rSecs = remainingSec % 60;
-                      const remainingStr =
-                        rHrs > 0
-                          ? `${String(rHrs).padStart(2, "0")}:${String(rMins).padStart(2, "0")}:${String(rSecs).padStart(2, "0")}`
-                          : `${String(rMins).padStart(2, "0")}:${String(rSecs).padStart(2, "0")}`;
+                      const envList = deployLiveFeed.isCrossEnvPromotion
+                        ? (["TEST", "UAT", "PROD"] as const)
+                        : (["DEV", "TEST", "UAT", "PROD"] as const);
 
                       return (
                         <div style={{ width: "100%", textAlign: "left", display: "flex", flexDirection: "column", gap: 12 }}>
@@ -14686,8 +14698,8 @@ function AppInner({
                               gap: 8,
                               flexWrap: "wrap",
                             }}>
-                              {(["DEV", "TEST", "UAT", "PROD"] as const).map((envName, idx) => {
-                                const activeIdx = ["DEV", "TEST", "UAT", "PROD"].indexOf(deployLiveFeed.activeEnv || "DEV");
+                              {envList.map((envName, idx) => {
+                                const activeIdx = envList.indexOf((deployLiveFeed.activeEnv || envList[0]) as any);
                                 const isDone = idx < activeIdx;
                                 const isCur = idx === activeIdx;
                                 return (
@@ -14720,7 +14732,7 @@ function AppInner({
                             </div>
                           )}
 
-                          {/* Live Status + Estimated Remaining Countdown Row */}
+                          {/* Live Status + Elapsed Timer Row */}
                           <div style={{
                             display: "flex", alignItems: "center", justifyContent: "space-between",
                             padding: "14px 18px", borderRadius: 12,
@@ -14752,21 +14764,18 @@ function AppInner({
                               </span>
                             </div>
                             <div style={{ textAlign: "right", flexShrink: 0 }}>
-                              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.08em", color: "#7dd3fc", fontWeight: 700 }}>
-                                Est. Remaining
+                              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.08em", color: "#94a3b8", fontWeight: 700 }}>
+                                Elapsed
                               </div>
                               <div style={{
-                                fontSize: 22,
+                                fontSize: 20,
                                 fontFamily: "monospace",
                                 fontWeight: 800,
                                 color: "#38bdf8",
-                                textShadow: "0 0 14px rgba(56, 189, 248, 0.7)",
-                                lineHeight: 1.15,
+                                textShadow: "0 0 12px rgba(56, 189, 248, 0.6)",
+                                lineHeight: 1.2,
                               }}>
-                                ~{remainingStr}
-                              </div>
-                              <div style={{ fontSize: 10.5, fontFamily: "monospace", color: "#94a3b8", marginTop: 2 }}>
-                                Elapsed {elapsedStr}
+                                {elapsedStr}
                               </div>
                             </div>
                           </div>
