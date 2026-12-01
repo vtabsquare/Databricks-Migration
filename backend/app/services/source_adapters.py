@@ -543,8 +543,9 @@ class BigQueryAdapter(BaseDatabaseAdapter):
         return loc or None
 
     def _client(self):
+        import google.auth
         from google.cloud import bigquery
-        from google.oauth2 import credentials as oauth_credentials, service_account
+        from google.oauth2 import credentials as oauth_credentials
 
         cfg = get_settings()
         project_id = self._project_id()
@@ -555,11 +556,15 @@ class BigQueryAdapter(BaseDatabaseAdapter):
                 try:
                     info = json.loads(raw_secret)
                 except json.JSONDecodeError as exc:
-                    raise ValueError("BigQuery credentials must be a valid Service Account JSON key or OAuth Access Token") from exc
-                creds = service_account.Credentials.from_service_account_info(
+                    raise ValueError("BigQuery credentials must be a valid Service Account / ADC JSON or OAuth Access Token") from exc
+                creds, loaded_project = google.auth.load_credentials_from_dict(
                     info, scopes=["https://www.googleapis.com/auth/bigquery"]
                 )
-                return bigquery.Client(project=project_id or info.get("project_id"), credentials=creds, location=location)
+                return bigquery.Client(
+                    project=project_id or info.get("project_id") or info.get("quota_project_id") or loaded_project,
+                    credentials=creds,
+                    location=location,
+                )
             # Support short-lived OAuth Access Token (e.g. `gcloud auth print-access-token`)
             creds = oauth_credentials.Credentials(token=raw_secret)
             return bigquery.Client(project=project_id or None, credentials=creds, location=location)
