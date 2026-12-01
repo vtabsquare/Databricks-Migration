@@ -2434,18 +2434,34 @@ function AppInner({
       }
     } else if (!isOperating && prevOperatingRef.current) {
       // Operation completed!
+      // If finishOperationOverlay was already explicitly called by the handler, do not overwrite it.
+      if (finishTimeoutRef.current || (operationOverlay && operationOverlay.status !== "loading")) {
+        prevOperatingRef.current = isOperating;
+        return;
+      }
       setSyncStatus("success");
       const currentMsg = msg || "";
       const lower = currentMsg.toLowerCase();
+      const hasHardError =
+        lower.includes("failed") ||
+        lower.includes("error") ||
+        lower.includes("must be") ||
+        lower.includes("cannot") ||
+        lower.includes("blocked") ||
+        lower.includes("blocker") ||
+        lower.includes("invalid") ||
+        lower.includes("missing") ||
+        lower.includes("required");
       const isError = Boolean(
         currentMsg &&
-        !lower.includes("passed") &&
-        !lower.includes("success") &&
-        !lower.includes("approved") &&
-        !lower.includes("ready") &&
-        !lower.includes("completed") &&
-        !lower.includes("valid") &&
-        (lower.includes("failed") || lower.includes("error"))
+        (hasHardError ||
+          (!lower.includes("passed") &&
+            !lower.includes("success") &&
+            !lower.includes("approved") &&
+            !lower.includes("ready") &&
+            !lower.includes("completed") &&
+            !lower.includes("valid") &&
+            (lower.includes("failed") || lower.includes("error"))))
       );
 
       const elapsed = Date.now() - opStartTimeRef.current;
@@ -3130,6 +3146,7 @@ function AppInner({
   }
   async function approvePromptSpecification() {
     if (!pid || !promptSpec?.id) return;
+    startOperationOverlay("Approving Exact Plan", "Recording plan approval for Medallion artifact generation...");
     setBusy(true);
     try {
       await api(`/projects/${pid}/prompt-specifications/${promptSpec.id}/approve`, {
@@ -3137,10 +3154,14 @@ function AppInner({
         body: JSON.stringify({ status: "APPROVED", comment: "Approved from the prompt-native plan preview" }),
       });
       await loadPromptSpecification(promptSpec.id);
-      setMsg("The exact prompt plan version is approved. Artifact generation is now available.");
+      const doneText = "The exact prompt plan version is approved. Artifact generation is now available.";
+      setMsg(doneText);
+      finishOperationOverlay(doneText);
       tour.notify("studio:plan-approved", { promptSpec: { ...promptSpec, status: "PLAN_APPROVED" } });
     } catch (e: any) {
       setMsg(e.message);
+      await loadPromptSpecification(promptSpec.id).catch(() => {});
+      finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
     }
@@ -3165,6 +3186,7 @@ function AppInner({
       tour.notify("studio:artifacts-generated", { promptSpec: { ...promptSpec, status: "VALIDATING" } });
     } catch (e: any) {
       setMsg(e.message);
+      await loadPromptSpecification(promptSpec.id).catch(() => {});
       finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
@@ -3193,6 +3215,7 @@ function AppInner({
       }
     } catch (e: any) {
       setMsg(e.message);
+      await loadPromptSpecification(promptSpec.id).catch(() => {});
       finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
@@ -3224,6 +3247,7 @@ function AppInner({
       tour.notify("studio:artifacts-approved", { promptSpec: { ...promptSpec, status: "ARTIFACTS_APPROVED" } });
     } catch (e: any) {
       setMsg(e.message);
+      await loadPromptSpecification(promptSpec.id).catch(() => {});
       finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
@@ -3254,6 +3278,7 @@ function AppInner({
       }
     } catch (e: any) {
       setMsg(e.message);
+      await loadPromptSpecification(promptSpec.id).catch(() => {});
       finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
@@ -14124,7 +14149,7 @@ function AppInner({
               : "toast-info"
           }`}>
             <div className="toast-icon-wrap">
-              {/fail|error|blocker|blocked|cannot|exception|refused|invalid|stale/i.test(msg) ? (
+              {/fail|error|blocker|blocked|cannot|exception|refused|invalid|stale|must be|required|missing/i.test(msg) ? (
                 <AlertTriangle size={17} />
               ) : /warn|pause|prerequisite|review/i.test(msg) ? (
                 <AlertCircle size={17} />
@@ -14136,7 +14161,7 @@ function AppInner({
             </div>
             <div className="toast-content">
               <div className="toast-title">
-                {/fail|error|blocker|blocked|cannot|exception|refused|invalid|stale/i.test(msg)
+                {/fail|error|blocker|blocked|cannot|exception|refused|invalid|stale|must be|required|missing/i.test(msg)
                   ? "Execution / Deployment Alert"
                   : /warn|pause|prerequisite|review/i.test(msg)
                   ? "Action Attention Required"
