@@ -557,9 +557,10 @@ class BigQueryAdapter(BaseDatabaseAdapter):
                     info = json.loads(raw_secret)
                 except json.JSONDecodeError as exc:
                     raise ValueError("BigQuery credentials must be a valid Service Account / ADC JSON or OAuth Access Token") from exc
-                creds, loaded_project = google.auth.load_credentials_from_dict(
-                    info, scopes=["https://www.googleapis.com/auth/bigquery"]
-                )
+                load_kwargs: dict[str, Any] = {}
+                if str(info.get("type") or "").lower() != "authorized_user":
+                    load_kwargs["scopes"] = ["https://www.googleapis.com/auth/bigquery"]
+                creds, loaded_project = google.auth.load_credentials_from_dict(info, **load_kwargs)
                 return bigquery.Client(
                     project=project_id or info.get("project_id") or info.get("quota_project_id") or loaded_project,
                     credentials=creds,
