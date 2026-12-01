@@ -16,3 +16,4 @@ databricks-sql-connector==4.2.3
 pyarrow==25.0.1
 sqlglot==30.24.0
 snowflake-connector-python>=3.12.0
+google-cloud-bigquery>=3.25.0

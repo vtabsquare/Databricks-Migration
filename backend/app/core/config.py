@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     snowflake_schema: str = "PUBLIC"
     snowflake_username: str | None = None
     snowflake_password: str | None = None
+    bigquery_project_id: str | None = None
+    bigquery_dataset: str | None = None
+    bigquery_location: str | None = None
+    bigquery_credentials_json: str | None = None
 
     databricks_host: str | None = None
     databricks_http_path: str | None = None

@@ -94,7 +94,7 @@ type Source = {
   profile_name: string;
   server_name: string;
   database_name: string;
-  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE";
+  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY";
   port?: number;
   schema_name?: string;
   username?: string;
@@ -107,6 +107,7 @@ const SOURCE_ENGINES = {
   MYSQL: { label: "MySQL", port: 3306, schema: "", color: "#00758f" },
   ORACLE: { label: "Oracle", port: 1521, schema: "", color: "#c74634" },
   SNOWFLAKE: { label: "Snowflake", port: 443, schema: "PUBLIC", color: "#29b5e8" },
+  BIGQUERY: { label: "GCP BigQuery", port: 443, schema: "", color: "#4285F4" },
 } as const;
 type Inv = {
   id: string;
@@ -1252,6 +1253,7 @@ function AppInner({
     auth_mode: "WINDOWS",
     warehouse: "",
     role: "",
+    location: "",
   });
   const [testedSource, setTestedSource] = useState<Source | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -2639,6 +2641,7 @@ function AppInner({
       auth_mode: "WINDOWS",
       warehouse: "",
       role: "",
+      location: "",
     });
     setNewSourceModalOpen(true);
   }
@@ -2666,6 +2669,7 @@ function AppInner({
       auth_mode: opts.auth_mode || (eng === "SQLSERVER" ? "WINDOWS" : "PASSWORD"),
       warehouse: opts.warehouse || "",
       role: opts.role || "",
+      location: opts.location || "",
     });
     setNewSourceModalOpen(true);
   }
@@ -2710,6 +2714,7 @@ function AppInner({
         driver: newSourceForm.engine === "SQLSERVER" ? newSourceForm.driver : undefined,
         warehouse: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.warehouse.trim() || undefined : undefined,
         role: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.role.trim() || undefined : undefined,
+        location: newSourceForm.engine === "BIGQUERY" ? newSourceForm.location.trim() || undefined : undefined,
       };
 
       if (editingSource) {
@@ -2747,6 +2752,7 @@ function AppInner({
         auth_mode: "WINDOWS",
         warehouse: "",
         role: "",
+        location: "",
       });
       await refresh();
     });
@@ -6814,8 +6820,8 @@ function AppInner({
                               <span className="project-id-mono">{s.profile_name}</span>
                             </td>
                             <td>
-                              {s.engine === "SNOWFLAKE" ? (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: "rgba(41, 181, 232, 0.12)", color: "#0284c7", border: "1px solid rgba(41, 181, 232, 0.3)" }}>
+                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" ? (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
                                   <Cloud size={12} /> Direct Cloud
                                 </span>
                               ) : (
@@ -6844,7 +6850,7 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                {s.engine !== "SNOWFLAKE" && (
+                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && (
                                   <div
                                     data-tour="connector-agent-wrapper"
                                     style={{ display: "inline-flex" }}
@@ -7194,11 +7200,12 @@ function AppInner({
                                   style={{ "--engine-color": item.color } as React.CSSProperties}
                                   onClick={() => setNewSourceForm({
                                     ...newSourceForm, engine, port: item.port, schema_name: item.schema,
-                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : `${item.label}1`,
+                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : `${item.label}1`,
+                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : (newSourceForm.server_name === "bigquery.googleapis.com" ? "localhost" : newSourceForm.server_name),
                                     auth_mode: engine === "SQLSERVER" ? "WINDOWS" : "PASSWORD",
                                   })}>
                                   <div className="source-engine-icon-wrap">
-                                    {engine === "SNOWFLAKE" ? <Cloud size={18} /> : <Database size={18} />}
+                                    {engine === "SNOWFLAKE" || engine === "BIGQUERY" ? <Cloud size={18} /> : <Database size={18} />}
                                   </div>
                                   <b>{item.label}</b>
                                   <span>Port {item.port}</span>
@@ -7206,16 +7213,22 @@ function AppInner({
                               );
                             })}
                           </div>
-                          {newSourceForm.engine === "SNOWFLAKE" && (
+                          {(newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY") && (
                             <div
                               role="status"
                               style={{
                                 marginTop: 12,
                                 padding: "12px 14px",
                                 borderRadius: 10,
-                                background: "linear-gradient(135deg, rgba(41, 181, 232, 0.14), rgba(37, 99, 235, 0.10))",
-                                border: "1px solid rgba(41, 181, 232, 0.55)",
-                                boxShadow: "0 0 18px rgba(41, 181, 232, 0.25)",
+                                background: newSourceForm.engine === "BIGQUERY"
+                                  ? "linear-gradient(135deg, rgba(66, 133, 244, 0.14), rgba(52, 168, 83, 0.10))"
+                                  : "linear-gradient(135deg, rgba(41, 181, 232, 0.14), rgba(37, 99, 235, 0.10))",
+                                border: newSourceForm.engine === "BIGQUERY"
+                                  ? "1px solid rgba(66, 133, 244, 0.55)"
+                                  : "1px solid rgba(41, 181, 232, 0.55)",
+                                boxShadow: newSourceForm.engine === "BIGQUERY"
+                                  ? "0 0 18px rgba(66, 133, 244, 0.22)"
+                                  : "0 0 18px rgba(41, 181, 232, 0.25)",
                                 display: "flex",
                                 alignItems: "flex-start",
                                 gap: 10,
@@ -7226,7 +7239,7 @@ function AppInner({
                                   width: 30,
                                   height: 30,
                                   borderRadius: 8,
-                                  background: "#0284c7",
+                                  background: newSourceForm.engine === "BIGQUERY" ? "#2563eb" : "#0284c7",
                                   color: "#ffffff",
                                   display: "flex",
                                   alignItems: "center",
@@ -7242,7 +7255,9 @@ function AppInner({
                                   Direct Cloud Connection — No Local Connector Needed
                                 </div>
                                 <div>
-                                  Snowflake connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.
+                                  {newSourceForm.engine === "BIGQUERY"
+                                    ? <>Google BigQuery connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>
+                                    : <>Snowflake connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>}
                                 </div>
                               </div>
                             </div>
@@ -7260,10 +7275,10 @@ function AppInner({
                         </div>
 
                         <div className="project-form-group">
-                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : "Host / IP"} *</label>
+                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Endpoint" : "Host / IP"} *</label>
                           <input
                             type="text"
-                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
+                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : newSourceForm.engine === "BIGQUERY" ? "bigquery.googleapis.com" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
                             value={newSourceForm.server_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
                             required
@@ -7276,10 +7291,10 @@ function AppInner({
                             <input type="number" min="1" max="65535" value={newSourceForm.port}
                               onChange={(e) => setNewSourceForm({ ...newSourceForm, port: Number(e.target.value) })} required />
                           </div>
-                          {(newSourceForm.engine === "POSTGRESQL" || newSourceForm.engine === "ORACLE" || newSourceForm.engine === "SNOWFLAKE") && (
+                          {(newSourceForm.engine === "POSTGRESQL" || newSourceForm.engine === "ORACLE" || newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY") && (
                             <div className="project-form-group">
-                              <label>{newSourceForm.engine === "ORACLE" ? "Schema / Owner" : "Target Schema"} *</label>
-                              <input value={newSourceForm.schema_name} placeholder={newSourceForm.engine === "POSTGRESQL" ? "public" : newSourceForm.engine === "SNOWFLAKE" ? "PUBLIC" : "HR"}
+                              <label>{newSourceForm.engine === "ORACLE" ? "Schema / Owner" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Dataset ID" : "Target Schema"} *</label>
+                              <input value={newSourceForm.schema_name} placeholder={newSourceForm.engine === "POSTGRESQL" ? "public" : newSourceForm.engine === "SNOWFLAKE" ? "PUBLIC" : newSourceForm.engine === "BIGQUERY" ? "e.g. retail_analytics" : "HR"}
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })} required />
                             </div>
                           )}
@@ -7302,25 +7317,101 @@ function AppInner({
                           </div>
                         )}
 
-                        <div className="source-form-row">
-                          <div className="project-form-group">
-                            <label>Username {newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS" ? "(optional)" : "*"}</label>
-                            <input value={newSourceForm.username} autoComplete="username"
-                              onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
-                              required={newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS"} />
+                        {newSourceForm.engine === "BIGQUERY" ? (
+                          <>
+                            <div className="source-form-row">
+                              <div className="project-form-group">
+                                <label>Service Account Email (optional)</label>
+                                <input
+                                  value={newSourceForm.username}
+                                  placeholder="e.g. bq-reader@my-project.iam.gserviceaccount.com"
+                                  onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
+                                />
+                              </div>
+                              <div className="project-form-group">
+                                <label>Processing Location (optional)</label>
+                                <input
+                                  value={newSourceForm.location}
+                                  placeholder="e.g. US, EU, asia-south1"
+                                  onChange={(e) => setNewSourceForm({ ...newSourceForm, location: e.target.value })}
+                                />
+                              </div>
+                            </div>
+                            <div className="project-form-group">
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                                <label style={{ margin: 0 }}>
+                                  Service Account JSON Key / Access Token {editingSource ? "(leave blank to keep existing)" : "(optional — leave blank for ADC)"}
+                                </label>
+                                <label
+                                  style={{
+                                    cursor: "pointer",
+                                    fontSize: 11.5,
+                                    fontWeight: 600,
+                                    color: "#2563eb",
+                                    padding: "3px 10px",
+                                    borderRadius: 6,
+                                    border: "1px solid rgba(37, 99, 235, 0.35)",
+                                    background: "rgba(37, 99, 235, 0.08)",
+                                  }}
+                                >
+                                  Upload .json Key
+                                  <input
+                                    type="file"
+                                    accept=".json,application/json"
+                                    style={{ display: "none" }}
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      if (!file) return;
+                                      const reader = new FileReader();
+                                      reader.onload = () => {
+                                        const text = String(reader.result || "");
+                                        try {
+                                          const parsed = JSON.parse(text);
+                                          setNewSourceForm((prev) => ({
+                                            ...prev,
+                                            password: text,
+                                            database_name: prev.database_name || parsed.project_id || "",
+                                            username: prev.username || parsed.client_email || "",
+                                          }));
+                                        } catch {
+                                          setNewSourceForm((prev) => ({ ...prev, password: text }));
+                                        }
+                                      };
+                                      reader.readAsText(file);
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                              <textarea
+                                rows={3}
+                                value={newSourceForm.password}
+                                placeholder={editingSource ? "•••••••• (unchanged)" : "Leave blank to use Application Default Credentials (gcloud auth application-default login), OR paste Access Token (`ya29...`), OR paste Service Account JSON"}
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                style={{ fontFamily: "monospace", fontSize: 11.5, resize: "vertical" }}
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <div className="source-form-row">
+                            <div className="project-form-group">
+                              <label>Username {newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS" ? "(optional)" : "*"}</label>
+                              <input value={newSourceForm.username} autoComplete="username"
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
+                                required={newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS"} />
+                            </div>
+                            <div className="project-form-group">
+                              <label>Password {editingSource ? "(leave blank to keep existing password)" : (newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS" ? "(optional)" : "*")}</label>
+                              <input
+                                type="password"
+                                value={newSourceForm.password}
+                                autoComplete="new-password"
+                                placeholder={editingSource ? "•••••••• (unchanged)" : undefined}
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                required={!editingSource && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")}
+                              />
+                            </div>
                           </div>
-                          <div className="project-form-group">
-                            <label>Password {editingSource ? "(leave blank to keep existing password)" : (newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS" ? "(optional)" : "*")}</label>
-                            <input
-                              type="password"
-                              value={newSourceForm.password}
-                              autoComplete="new-password"
-                              placeholder={editingSource ? "•••••••• (unchanged)" : undefined}
-                              onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
-                              required={!editingSource && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")}
-                            />
-                          </div>
-                        </div>
+                        )}
 
                         {newSourceForm.engine === "SQLSERVER" && (
                           <div className="source-form-row">
@@ -7369,10 +7460,10 @@ function AppInner({
                         )}
 
                         <div className="project-form-group">
-                          <label>Database Name *</label>
+                          <label>{newSourceForm.engine === "BIGQUERY" ? "GCP Project ID" : "Database Name"} *</label>
                           <input
                             type="text"
-                            placeholder="e.g. MigrationDemo"
+                            placeholder={newSourceForm.engine === "BIGQUERY" ? "e.g. my-gcp-analytics-prod" : "e.g. MigrationDemo"}
                             value={newSourceForm.database_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, database_name: e.target.value })}
                             required

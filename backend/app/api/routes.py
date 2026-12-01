@@ -78,6 +78,7 @@ class SourceIn(BaseModel):
     warehouse: str | None = None
     role: str | None = None
     account: str | None = None
+    location: str | None = None
 class SnapshotIn(BaseModel): source_id:str; snapshot:dict
 class MappingIn(BaseModel): environment:str="DEV"; catalog:str
 class ArtifactIn(BaseModel): object_id:str; environment:str="DEV"
@@ -1345,7 +1346,7 @@ def source_test(project_id:str,source_id:str,db:Session=Depends(get_db),current_
     if is_demo_user(current_user.get("sub")):
         return get_demo_mock_test_result(src)
     try:
-        is_cloud_direct = normalize_engine(src.engine) == "SNOWFLAKE"
+        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY"}
         conn_meta = connector_info(src.id)
         if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             result = connector_request(src.id, "test")
@@ -1377,7 +1378,7 @@ def discovery_live(project_id:str,source_id:str,db:Session=Depends(get_db),curre
             pass
         return {"counts": counts, "database": snap.get("database"), "objects": len(snap.get("objects", []))}
     try:
-        is_cloud_direct = normalize_engine(src.engine) == "SNOWFLAKE"
+        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY"}
         conn_meta = connector_info(src.id)
         if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             connector_request(src.id, "test")
@@ -1568,14 +1569,16 @@ def source_create(project_id:str,data:SourceIn,db:Session=Depends(get_db),_=Depe
         engine = normalize_engine(data.engine)
         if data.port is not None and not 1 <= data.port <= 65535:
             raise ValueError("Source port must be between 1 and 65535")
-        if engine in {"POSTGRESQL", "ORACLE"} and not (data.schema_name or "").strip():
-            raise ValueError(f"{engine.title()} sources require a schema")
+        if engine in {"POSTGRESQL", "ORACLE", "BIGQUERY"} and not (data.schema_name or "").strip():
+            raise ValueError(f"{engine.title()} sources require a {'dataset' if engine == 'BIGQUERY' else 'schema'}")
         schema_val = (data.schema_name or "").strip() or ("PUBLIC" if engine == "SNOWFLAKE" else None)
         options = {key: value for key, value in {
             "ssl_mode": data.ssl_mode, "charset": data.charset,
             "service_name": data.service_name, "sid": data.sid,
             "auth_mode": data.connection_mode or data.auth_mode, "driver": data.driver,
             "warehouse": data.warehouse, "role": data.role, "account": data.account,
+            "location": data.location,
+            "location": data.location,
         }.items() if value not in (None, "")}
         s=add_source(db,project_id,data.profile_name.strip(),data.server_name.strip(),data.database_name.strip(),
                      engine=engine,port=data.port or DEFAULT_PORTS[engine],schema_name=schema_val,
@@ -1593,8 +1596,8 @@ def source_update(project_id: str, source_id: str, data: SourceIn, db: Session =
         engine = normalize_engine(data.engine)
         if data.port is not None and not 1 <= data.port <= 65535:
             raise ValueError("Source port must be between 1 and 65535")
-        if engine in {"POSTGRESQL", "ORACLE"} and not (data.schema_name or "").strip():
-            raise ValueError(f"{engine.title()} sources require a schema")
+        if engine in {"POSTGRESQL", "ORACLE", "BIGQUERY"} and not (data.schema_name or "").strip():
+            raise ValueError(f"{engine.title()} sources require a {'dataset' if engine == 'BIGQUERY' else 'schema'}")
         
         server = data.server_name.strip()
         if engine == "SQLSERVER" and server:
@@ -1617,6 +1620,7 @@ def source_update(project_id: str, source_id: str, data: SourceIn, db: Session =
             "service_name": data.service_name, "sid": data.sid,
             "auth_mode": data.connection_mode or data.auth_mode, "driver": data.driver,
             "warehouse": data.warehouse, "role": data.role, "account": data.account,
+            "location": data.location,
         }.items() if value not in (None, "")}
         src.options_json = json.dumps(options, sort_keys=True)
         

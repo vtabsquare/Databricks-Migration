@@ -13,8 +13,8 @@ from app.core.config import get_settings
 from app.models.entities import MigrationColumn, MigrationObject, MigrationSource
 
 
-SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE")
-DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443}
+SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY")
+DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443}
 DEFAULT_SCHEMAS = {"POSTGRESQL": "public", "SNOWFLAKE": "PUBLIC"}
 
 
@@ -25,6 +25,9 @@ def normalize_engine(value: str | None) -> str:
         "MSSQL": "SQLSERVER",
         "SF": "SNOWFLAKE",
         "SNOWFLAKE_CLOUD": "SNOWFLAKE",
+        "BQ": "BIGQUERY",
+        "GCP_BIGQUERY": "BIGQUERY",
+        "GOOGLE_BIGQUERY": "BIGQUERY",
     }
     engine = aliases.get(str(value or "SQLSERVER").strip().upper(), str(value or "SQLSERVER").strip().upper())
     if engine not in SUPPORTED_ENGINES:
@@ -488,12 +491,220 @@ class SnowflakeAdapter(DBAPIAdapter):
         return _canonical_snapshot(self.source.database_name, objects, columns, constraints, self.engine)
 
 
+class _BigQueryCursor:
+    """Lightweight DBAPI-like cursor wrapper over a BigQuery RowIterator."""
+
+    def __init__(self, row_iter):
+        self._iter = iter(row_iter)
+        schema = getattr(row_iter, "schema", None) or []
+        self.description = [(field.name,) for field in schema]
+
+    def fetchmany(self, size: int = 1000) -> list[tuple]:
+        batch: list[tuple] = []
+        for _ in range(size):
+            try:
+                row = next(self._iter)
+                batch.append(tuple(row.values()))
+            except StopIteration:
+                break
+        return batch
+
+    def fetchall(self) -> list[tuple]:
+        return [tuple(row.values()) for row in self._iter]
+
+    def fetchone(self) -> tuple | None:
+        try:
+            row = next(self._iter)
+            return tuple(row.values())
+        except StopIteration:
+            return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class BigQueryAdapter(BaseDatabaseAdapter):
+    engine = "BIGQUERY"
+
+    def _project_id(self) -> str:
+        cfg = get_settings()
+        return (self.source.database_name or cfg.bigquery_project_id or "").strip()
+
+    def _dataset_id(self) -> str:
+        cfg = get_settings()
+        return (self.source.schema_name or cfg.bigquery_dataset or "").strip()
+
+    def _location(self) -> str | None:
+        cfg = get_settings()
+        loc = str(self.options.get("location") or cfg.bigquery_location or "").strip()
+        return loc or None
+
+    def _client(self):
+        from google.cloud import bigquery
+        from google.oauth2 import credentials as oauth_credentials, service_account
+
+        cfg = get_settings()
+        project_id = self._project_id()
+        raw_secret = (decrypt_password(self.source.credential_ciphertext) or cfg.bigquery_credentials_json or "").strip()
+        location = self._location()
+        if raw_secret:
+            if raw_secret.startswith("{"):
+                try:
+                    info = json.loads(raw_secret)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("BigQuery credentials must be a valid Service Account JSON key or OAuth Access Token") from exc
+                creds = service_account.Credentials.from_service_account_info(
+                    info, scopes=["https://www.googleapis.com/auth/bigquery"]
+                )
+                return bigquery.Client(project=project_id or info.get("project_id"), credentials=creds, location=location)
+            # Support short-lived OAuth Access Token (e.g. `gcloud auth print-access-token`)
+            creds = oauth_credentials.Credentials(token=raw_secret)
+            return bigquery.Client(project=project_id or None, credentials=creds, location=location)
+        # Keyless fallback: Application Default Credentials (ADC) or attached GCP Service Account
+        return bigquery.Client(project=project_id or None, location=location)
+
+    def quote_identifier(self, value):
+        return "`" + str(value).replace("`", "") + "`"
+
+    def qualified(self, schema, name):
+        project_id = self._project_id()
+        dataset_id = schema or self._dataset_id()
+        return f"{self.quote_identifier(project_id)}.{self.quote_identifier(dataset_id)}.{self.quote_identifier(name)}"
+
+    def test_connection(self):
+        project_id = self._project_id()
+        dataset_id = self._dataset_id()
+        if not project_id:
+            raise ValueError("GCP Project ID is required for BigQuery")
+        if not dataset_id:
+            raise ValueError("BigQuery Dataset ID is required")
+        client = self._client()
+        dataset = client.get_dataset(f"{project_id}.{dataset_id}")
+        list(client.query("SELECT 1 AS ok").result())
+        return {
+            "ok": True,
+            "engine": self.engine,
+            "database": project_id,
+            "dataset": dataset_id,
+            "location": getattr(dataset, "location", None) or self._location(),
+            "user": self.source.username or "service-account",
+            "product_version": "Google BigQuery",
+        }
+
+    def count_rows(self, table: MigrationObject) -> int:
+        client = self._client()
+        sql = f"SELECT COUNT(*) AS cnt FROM {self.qualified(table.schema_name, table.object_name)}"
+        rows = list(client.query(sql).result())
+        return int(rows[0][0]) if rows else 0
+
+    @contextmanager
+    def open_table_cursor(self, table, columns, *, batch_size, offset=0, max_rows=None):
+        client = self._client()
+        projection = ",".join(self.quote_identifier(c.column_name) for c in columns) if columns else "*"
+        sql = f"SELECT {projection} FROM {self.qualified(table.schema_name, table.object_name)}"
+        if max_rows:
+            sql += f" LIMIT {int(max_rows)}"
+        if offset:
+            sql += f" OFFSET {int(offset)}"
+        yield _BigQueryCursor(client.query(sql).result(page_size=batch_size))
+
+    @contextmanager
+    def open_delta_cursor(self, table, columns, watermark_col, watermark_val, *, batch_size, max_rows=None):
+        from google.cloud import bigquery
+
+        client = self._client()
+        projection = ",".join(self.quote_identifier(c.column_name) for c in columns) if columns else "*"
+        wm = self.quote_identifier(watermark_col)
+        sql = f"SELECT {projection} FROM {self.qualified(table.schema_name, table.object_name)}"
+        job_config = None
+        if watermark_val is not None and str(watermark_val).strip():
+            sql += f" WHERE CAST({wm} AS STRING) > @watermark_val"
+            job_config = bigquery.QueryJobConfig(
+                query_parameters=[bigquery.ScalarQueryParameter("watermark_val", "STRING", str(watermark_val))]
+            )
+        sql += f" ORDER BY {wm} ASC"
+        if max_rows:
+            sql += f" LIMIT {int(max_rows)}"
+        yield _BigQueryCursor(client.query(sql, job_config=job_config).result(page_size=batch_size))
+
+    def discover_catalog(self):
+        project_id = self._project_id()
+        dataset_id = self._dataset_id()
+        client = self._client()
+        info_prefix = f"{self.quote_identifier(project_id)}.{self.quote_identifier(dataset_id)}.INFORMATION_SCHEMA"
+
+        tables_sql = f"""
+            SELECT table_schema AS schema_name, table_name AS object_name,
+                   CASE table_type WHEN 'BASE TABLE' THEN 'TABLE' ELSE 'VIEW' END AS object_type
+            FROM {info_prefix}.TABLES
+            WHERE table_type IN ('BASE TABLE', 'VIEW', 'MATERIALIZED VIEW')
+            ORDER BY table_name
+        """
+        objects = [
+            {"schema_name": r["schema_name"], "object_name": r["object_name"], "object_type": r["object_type"]}
+            for r in client.query(tables_sql).result()
+        ]
+
+        cols_sql = f"""
+            SELECT table_schema AS schema_name, table_name AS object_name, column_name,
+                   ordinal_position AS ordinal, data_type, is_nullable, column_default
+            FROM {info_prefix}.COLUMNS
+            ORDER BY table_name, ordinal_position
+        """
+        columns = [
+            {
+                "schema_name": r["schema_name"],
+                "object_name": r["object_name"],
+                "column_name": r["column_name"],
+                "ordinal": r["ordinal"],
+                "data_type": r["data_type"],
+                "max_length": None,
+                "precision": None,
+                "scale": None,
+                "is_nullable": r["is_nullable"],
+                "column_default": r["column_default"],
+                "is_identity": "NO",
+            }
+            for r in client.query(cols_sql).result()
+        ]
+
+        constraints: list[dict[str, Any]] = []
+        try:
+            pk_sql = f"""
+                SELECT k.table_schema AS schema_name, k.table_name AS object_name,
+                       k.constraint_name, k.column_name, k.ordinal_position AS ordinal
+                FROM {info_prefix}.KEY_COLUMN_USAGE AS k
+                JOIN {info_prefix}.TABLE_CONSTRAINTS AS tc
+                  ON k.constraint_name = tc.constraint_name
+                 AND k.table_schema = tc.table_schema
+                 AND k.table_name = tc.table_name
+                WHERE tc.constraint_type = 'PRIMARY KEY'
+                ORDER BY k.table_name, k.ordinal_position
+            """
+            for r in client.query(pk_sql).result():
+                constraints.append({
+                    "schema_name": r["schema_name"],
+                    "object_name": r["object_name"],
+                    "constraint_name": r["constraint_name"],
+                    "constraint_type": "PRIMARY KEY",
+                    "column_name": r["column_name"],
+                    "ordinal": r["ordinal"] or 1,
+                })
+        except Exception:
+            constraints = []
+
+        return _canonical_snapshot(project_id, objects, columns, constraints, self.engine)
+
+
 def _canonical_snapshot(database: str, objects: list[dict], columns: list[dict], constraints: list[dict], engine: str) -> dict[str, Any]:
     by_object: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for column in columns:
         key = (str(column["schema_name"]), str(column["object_name"]))
         data_type = str(column.get("data_type") or "").lower()
-        if engine in {"POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE"} and data_type.startswith("timestamp"):
+        if engine in {"POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY"} and data_type.startswith("timestamp"):
             data_type = "datetime"
         default = column.get("column_default")
         is_id = (
@@ -532,5 +743,6 @@ def adapter_for_source(source: MigrationSource) -> BaseDatabaseAdapter:
         "MYSQL": MySQLAdapter,
         "ORACLE": OracleAdapter,
         "SNOWFLAKE": SnowflakeAdapter,
+        "BIGQUERY": BigQueryAdapter,
     }[normalize_engine(source.engine)]
     return adapter(source)
