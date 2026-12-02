@@ -1346,7 +1346,7 @@ def source_test(project_id:str,source_id:str,db:Session=Depends(get_db),current_
     if is_demo_user(current_user.get("sub")):
         return get_demo_mock_test_result(src)
     try:
-        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY"}
+        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY", "HIVE"}
         conn_meta = connector_info(src.id)
         if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             result = connector_request(src.id, "test")
@@ -1378,7 +1378,7 @@ def discovery_live(project_id:str,source_id:str,db:Session=Depends(get_db),curre
             pass
         return {"counts": counts, "database": snap.get("database"), "objects": len(snap.get("objects", []))}
     try:
-        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY"}
+        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY", "HIVE"}
         conn_meta = connector_info(src.id)
         if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             connector_request(src.id, "test")

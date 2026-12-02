@@ -18,7 +18,7 @@ TYPE_MAP = {
     "timestamp_ntz":"TIMESTAMP", "timestamp_ltz":"TIMESTAMP", "timestamp_tz":"TIMESTAMP",
     "float4":"FLOAT", "float8":"DOUBLE", "double":"DOUBLE", "string":"STRING", "fixed":"DECIMAL(38,0)",
     "int64":"BIGINT", "float64":"DOUBLE", "bignumeric":"DECIMAL(38,9)", "bytes":"BINARY",
-    "struct":"STRING", "record":"STRING", "geography":"STRING"
+    "struct":"STRING", "record":"STRING", "geography":"STRING", "map":"STRING", "uniontype":"STRING"
 }
 
 def map_sqlserver_type(name: str, precision: int|None=None, scale: int|None=None) -> str:

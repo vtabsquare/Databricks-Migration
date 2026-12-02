@@ -94,7 +94,7 @@ type Source = {
   profile_name: string;
   server_name: string;
   database_name: string;
-  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY";
+  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY" | "HIVE";
   port?: number;
   schema_name?: string;
   username?: string;
@@ -108,6 +108,7 @@ const SOURCE_ENGINES = {
   ORACLE: { label: "Oracle", port: 1521, schema: "", color: "#c74634" },
   SNOWFLAKE: { label: "Snowflake", port: 443, schema: "PUBLIC", color: "#29b5e8" },
   BIGQUERY: { label: "GCP BigQuery", port: 443, schema: "", color: "#4285F4" },
+  HIVE: { label: "Apache Hive", port: 10000, schema: "", color: "#f59e0b" },
 } as const;
 type Inv = {
   id: string;
@@ -2739,7 +2740,7 @@ function AppInner({
         service_name: newSourceForm.engine === "ORACLE" ? newSourceForm.service_name.trim() || database_name.trim() : undefined,
         sid: newSourceForm.engine === "ORACLE" && newSourceForm.oracle_connection_type === "SID" ? newSourceForm.sid.trim() : undefined,
         connection_mode: newSourceForm.engine === "ORACLE" ? newSourceForm.oracle_mode : undefined,
-        auth_mode: newSourceForm.engine === "SQLSERVER" ? newSourceForm.auth_mode : undefined,
+        auth_mode: newSourceForm.engine === "SQLSERVER" || newSourceForm.engine === "HIVE" ? newSourceForm.auth_mode : undefined,
         driver: newSourceForm.engine === "SQLSERVER" ? newSourceForm.driver : undefined,
         warehouse: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.warehouse.trim() || undefined : undefined,
         role: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.role.trim() || undefined : undefined,
@@ -6896,9 +6897,9 @@ function AppInner({
                               <span className="project-id-mono">{s.profile_name}</span>
                             </td>
                             <td>
-                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" ? (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
-                                  <Cloud size={12} /> Direct Cloud
+                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" || s.engine === "HIVE" ? (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "HIVE" ? "rgba(245, 158, 11, 0.14)" : s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "HIVE" ? "#d97706" : s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "HIVE" ? "1px solid rgba(245, 158, 11, 0.35)" : s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
+                                  {s.engine === "HIVE" ? <Database size={12} /> : <Cloud size={12} />} {s.engine === "HIVE" ? "Direct HiveServer2" : "Direct Cloud"}
                                 </span>
                               ) : (
                                 <SourceConnectorControl projectId={pid} source={s} onlyStatus />
@@ -6926,7 +6927,7 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && (
+                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && s.engine !== "HIVE" && (
                                   <div
                                     data-tour="connector-agent-wrapper"
                                     style={{ display: "inline-flex" }}
@@ -7276,9 +7277,10 @@ function AppInner({
                                   style={{ "--engine-color": item.color } as React.CSSProperties}
                                   onClick={() => setNewSourceForm({
                                     ...newSourceForm, engine, port: item.port, schema_name: item.schema,
-                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : `${item.label}1`,
-                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : (newSourceForm.server_name === "bigquery.googleapis.com" ? "localhost" : newSourceForm.server_name),
-                                    auth_mode: engine === "SQLSERVER" ? "WINDOWS" : "PASSWORD",
+                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : `${item.label}1`,
+                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : (newSourceForm.server_name === "bigquery.googleapis.com" ? "localhost" : newSourceForm.server_name),
+                                    username: engine === "HIVE" ? (newSourceForm.username || "hive") : newSourceForm.username,
+                                    auth_mode: engine === "SQLSERVER" ? "WINDOWS" : engine === "HIVE" ? "NONE" : "PASSWORD",
                                   })}>
                                   <div className="source-engine-icon-wrap">
                                     {engine === "SNOWFLAKE" || engine === "BIGQUERY" ? <Cloud size={18} /> : <Database size={18} />}
@@ -7470,20 +7472,21 @@ function AppInner({
                         ) : (
                           <div className="source-form-row">
                             <div className="project-form-group">
-                              <label>Username {newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS" ? "(optional)" : "*"}</label>
+                              <label>Username {(newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS") || newSourceForm.engine === "HIVE" ? "(optional)" : "*"}</label>
                               <input value={newSourceForm.username} autoComplete="username"
+                                placeholder={newSourceForm.engine === "HIVE" ? "e.g. hive" : undefined}
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
-                                required={newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS"} />
+                                required={newSourceForm.engine !== "HIVE" && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")} />
                             </div>
                             <div className="project-form-group">
-                              <label>Password {editingSource ? "(leave blank to keep existing password)" : (newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS" ? "(optional)" : "*")}</label>
+                              <label>Password {editingSource ? "(leave blank to keep existing password)" : ((newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS") || newSourceForm.engine === "HIVE" ? "(optional)" : "*")}</label>
                               <input
                                 type="password"
                                 value={newSourceForm.password}
                                 autoComplete="new-password"
-                                placeholder={editingSource ? "•••••••• (unchanged)" : undefined}
+                                placeholder={editingSource ? "•••••••• (unchanged)" : newSourceForm.engine === "HIVE" ? "Leave blank for NONE / NOSASL" : undefined}
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
-                                required={!editingSource && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")}
+                                required={!editingSource && newSourceForm.engine !== "HIVE" && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")}
                               />
                             </div>
                           </div>
@@ -7532,6 +7535,16 @@ function AppInner({
                               <input value={newSourceForm.role} placeholder="e.g. SYSADMIN"
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, role: e.target.value })} />
                             </div>
+                          </div>
+                        )}
+                        {newSourceForm.engine === "HIVE" && (
+                          <div className="project-form-group"><label>HiveServer2 Auth Mode</label>
+                            <select value={newSourceForm.auth_mode} onChange={(e) => setNewSourceForm({ ...newSourceForm, auth_mode: e.target.value })}>
+                              <option value="NONE">NONE (Default / Docker)</option>
+                              <option value="NOSASL">NOSASL</option>
+                              <option value="CUSTOM">CUSTOM (Username / Password)</option>
+                              <option value="LDAP">LDAP</option>
+                            </select>
                           </div>
                         )}
 

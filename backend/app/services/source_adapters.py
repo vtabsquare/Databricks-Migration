@@ -13,8 +13,8 @@ from app.core.config import get_settings
 from app.models.entities import MigrationColumn, MigrationObject, MigrationSource
 
 
-SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY")
-DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443}
+SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY", "HIVE")
+DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443, "HIVE": 10000}
 DEFAULT_SCHEMAS = {"POSTGRESQL": "public", "SNOWFLAKE": "PUBLIC"}
 
 
@@ -28,6 +28,8 @@ def normalize_engine(value: str | None) -> str:
         "BQ": "BIGQUERY",
         "GCP_BIGQUERY": "BIGQUERY",
         "GOOGLE_BIGQUERY": "BIGQUERY",
+        "APACHE_HIVE": "HIVE",
+        "HIVESERVER2": "HIVE",
     }
     engine = aliases.get(str(value or "SQLSERVER").strip().upper(), str(value or "SQLSERVER").strip().upper())
     if engine not in SUPPORTED_ENGINES:
@@ -705,12 +707,119 @@ class BigQueryAdapter(BaseDatabaseAdapter):
         return _canonical_snapshot(project_id, objects, columns, constraints, self.engine)
 
 
+class HiveAdapter(DBAPIAdapter):
+    engine = "HIVE"
+
+    def connect(self):
+        from pyhive import hive
+
+        cfg = get_settings()
+        host = (self.source.server_name or cfg.hive_host or "localhost").strip()
+        port = int(self.source.port or cfg.hive_port or 10000)
+        database = (self.source.database_name or "default").strip()
+        username = (self.source.username or cfg.hive_username or "hive").strip()
+        password = decrypt_password(self.source.credential_ciphertext) or cfg.hive_password or None
+        auth = str(self.options.get("auth_mode") or cfg.hive_auth or ("CUSTOM" if password else "NONE")).strip().upper()
+        kwargs: dict[str, Any] = {
+            "host": host,
+            "port": port,
+            "database": database,
+            "username": username,
+            "auth": auth,
+        }
+        if password and auth in {"CUSTOM", "LDAP"}:
+            kwargs["password"] = password
+        return hive.connect(**kwargs)
+
+    def quote_identifier(self, value):
+        return "`" + str(value).replace("`", "") + "`"
+
+    def qualified(self, schema, name):
+        db_name = schema or self.source.database_name or "default"
+        return f"{self.quote_identifier(db_name)}.{self.quote_identifier(name)}"
+
+    def test_connection(self):
+        with self._cursor() as cursor:
+            try:
+                cursor.execute("SELECT current_database(), version()")
+                row = cursor.fetchone()
+                database = row[0] if row else (self.source.database_name or "default")
+                version = row[1] if row and len(row) > 1 else "4.0"
+            except Exception:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+                database = self.source.database_name or "default"
+                version = "HiveServer2"
+        return {
+            "ok": True,
+            "engine": self.engine,
+            "database": database,
+            "user": self.source.username or "hive",
+            "product_version": f"Apache Hive {version}",
+        }
+
+    def discover_catalog(self):
+        import re as _re
+
+        db_name = (self.source.database_name or "default").strip()
+        objects: list[dict[str, Any]] = []
+        columns: list[dict[str, Any]] = []
+        with self._cursor() as cursor:
+            views: set[str] = set()
+            try:
+                cursor.execute(f"SHOW VIEWS IN {self.quote_identifier(db_name)}")
+                views = {str(r[0]).strip().lower() for r in cursor.fetchall() if r and r[0]}
+            except Exception:
+                views = set()
+
+            cursor.execute(f"SHOW TABLES IN {self.quote_identifier(db_name)}")
+            table_names = [str(r[0]).strip() for r in cursor.fetchall() if r and r[0]]
+
+            for tbl in table_names:
+                obj_type = "VIEW" if tbl.lower() in views else "TABLE"
+                objects.append({
+                    "schema_name": db_name,
+                    "object_name": tbl,
+                    "object_type": obj_type,
+                })
+                cursor.execute(f"DESCRIBE {self.qualified(db_name, tbl)}")
+                ordinal = 0
+                for row in cursor.fetchall():
+                    col_name = str(row[0] or "").strip() if len(row) > 0 else ""
+                    raw_type = str(row[1] or "").strip() if len(row) > 1 else ""
+                    if not col_name or col_name.startswith("#"):
+                        if col_name.startswith("# Partition"):
+                            break
+                        continue
+                    ordinal += 1
+                    precision = None
+                    scale = None
+                    m_dec = _re.match(r"^(?:decimal|numeric)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)$", raw_type.lower())
+                    if m_dec:
+                        precision = int(m_dec.group(1))
+                        scale = int(m_dec.group(2))
+                    columns.append({
+                        "schema_name": db_name,
+                        "object_name": tbl,
+                        "column_name": col_name,
+                        "ordinal": ordinal,
+                        "data_type": raw_type,
+                        "max_length": None,
+                        "precision": precision,
+                        "scale": scale,
+                        "is_nullable": "YES",
+                        "column_default": None,
+                        "is_identity": "NO",
+                    })
+        return _canonical_snapshot(db_name, objects, columns, [], self.engine)
+
+
 def _canonical_snapshot(database: str, objects: list[dict], columns: list[dict], constraints: list[dict], engine: str) -> dict[str, Any]:
     by_object: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for column in columns:
         key = (str(column["schema_name"]), str(column["object_name"]))
         data_type = str(column.get("data_type") or "").lower()
-        if engine in {"POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY"} and data_type.startswith("timestamp"):
+        if engine in {"POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY", "HIVE"} and data_type.startswith("timestamp"):
             data_type = "datetime"
         default = column.get("column_default")
         is_id = (
@@ -750,5 +859,6 @@ def adapter_for_source(source: MigrationSource) -> BaseDatabaseAdapter:
         "ORACLE": OracleAdapter,
         "SNOWFLAKE": SnowflakeAdapter,
         "BIGQUERY": BigQueryAdapter,
+        "HIVE": HiveAdapter,
     }[normalize_engine(source.engine)]
     return adapter(source)

@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     bigquery_dataset: str | None = None
     bigquery_location: str | None = None
     bigquery_credentials_json: str | None = None
+    hive_host: str | None = None
+    hive_port: int = 10000
+    hive_auth: str = "NONE"
+    hive_username: str | None = None
+    hive_password: str | None = None
 
     databricks_host: str | None = None
     databricks_http_path: str | None = None

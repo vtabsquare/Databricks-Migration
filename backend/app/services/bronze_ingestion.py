@@ -44,7 +44,7 @@ from app.services.source_adapters import adapter_for_source, normalize_engine
 
 
 def _use_local_connector(source: MigrationSource) -> bool:
-    if normalize_engine(getattr(source, "engine", None)) in {"SNOWFLAKE", "BIGQUERY"}:
+    if normalize_engine(getattr(source, "engine", None)) in {"SNOWFLAKE", "BIGQUERY", "HIVE"}:
         return False
     return connector_info(source.id).get("mode") == "CONNECTOR"
 
