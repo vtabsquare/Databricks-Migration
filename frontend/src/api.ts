@@ -48,11 +48,20 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     h.set('X-Workspace-Id', getDeviceWorkspaceId());
     const r = await fetch(`${API}${path}`, { ...init, headers: h });
     const rawText = await r.text().catch(() => '');
+    const isHtml = /^\s*</.test(rawText) || (r.headers.get('content-type') || '').includes('text/html');
     let payload: any = {};
     try {
-      payload = rawText ? JSON.parse(rawText) : {};
+      payload = rawText && !isHtml ? JSON.parse(rawText) : {};
     } catch {
-      payload = { detail: rawText || r.statusText || `HTTP ${r.status}` };
+      payload = {};
+    }
+    if (!payload.detail && !r.ok) {
+      if (isHtml) {
+        payload = { detail: `Gateway timeout / temporary proxy error (HTTP ${r.status}). Backend job may still be running.` };
+      } else {
+        const clean = rawText.trim().slice(0, 300);
+        payload = { detail: clean || r.statusText || `HTTP ${r.status}` };
+      }
     }
     if (r.status === 401) {
       localStorage.removeItem('mf_token');

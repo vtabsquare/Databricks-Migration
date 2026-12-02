@@ -74,6 +74,16 @@ function waitForBackdropDismissal(timeoutMs: number = 20000): Promise<void> {
 export function useOnboardingTour(currentStage: string, stageContext: Record<string, any> = {}) {
   const [welcomeModalOpen, setWelcomeModalOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
+  const [tourEnabled, setTourEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("mf_tour_enabled") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const isTourAllowed = Boolean(stageContext.isDemoAccount || tourEnabled);
+  const isTourAllowedRef = useRef(isTourAllowed);
+  isTourAllowedRef.current = isTourAllowed;
   const driverInstanceRef = useRef<Driver | null>(null);
   const currentStepRef = useRef<TourStep | null>(null);
   const stageRef = useRef(currentStage);
@@ -361,6 +371,11 @@ export function useOnboardingTour(currentStage: string, stageContext: Record<str
 
   const startTour = useCallback(
     (stageToStart = currentStage) => {
+      try {
+        localStorage.setItem("mf_tour_enabled", "true");
+      } catch {}
+      setTourEnabled(true);
+      isTourAllowedRef.current = true;
       setWelcomeModalOpen(false);
       setTourActive(true);
       saveTourState({ hasSeenTour: true, skipped: false, completed: false });
@@ -424,9 +439,37 @@ export function useOnboardingTour(currentStage: string, stageContext: Record<str
     startTour(stageRef.current);
   }, [startTour]);
 
+  const enableTour = useCallback(() => {
+    try {
+      localStorage.setItem("mf_tour_enabled", "true");
+    } catch {}
+    setTourEnabled(true);
+    isTourAllowedRef.current = true;
+    resetTourState();
+    startTour(stageRef.current);
+  }, [startTour]);
+
+  const disableTour = useCallback(() => {
+    try {
+      localStorage.setItem("mf_tour_enabled", "false");
+    } catch {}
+    setTourEnabled(false);
+    isTourAllowedRef.current = false;
+    skipTour();
+  }, [skipTour]);
+
+  const toggleTour = useCallback(() => {
+    if (tourEnabled) {
+      disableTour();
+    } else {
+      enableTour();
+    }
+  }, [tourEnabled, enableTour, disableTour]);
+
   // Action-driven event notification: ONLY advance when the action has completed!
   const notify = useCallback(
     (event: string, payload: any = {}) => {
+      if (!isTourAllowedRef.current) return;
       console.log(`[Tour] Event received: ${event}`, payload);
 
       // 1. Projects stage: Project created or selected successfully
@@ -763,8 +806,14 @@ export function useOnboardingTour(currentStage: string, stageContext: Record<str
     [highlightStep, dismissSpotlight]
   );
 
-  // Auto-start for new users after delay on initial render of Projects stage
+  // Auto-start ONLY for demo account (or if production user explicitly enabled tour)
   useEffect(() => {
+    if (!isTourAllowed) {
+      dismissSpotlight();
+      setWelcomeModalOpen(false);
+      setTourActive(false);
+      return;
+    }
     const state = getTourState();
     if (!state.hasSeenTour && !state.skipped && !state.completed) {
       const timer = setTimeout(() => {
@@ -772,7 +821,7 @@ export function useOnboardingTour(currentStage: string, stageContext: Record<str
       }, 600);
       return () => clearTimeout(timer);
     }
-  }, []);
+  }, [isTourAllowed, dismissSpotlight]);
 
   // Listen for local connector dialog open & close events
   useEffect(() => {
@@ -801,8 +850,9 @@ export function useOnboardingTour(currentStage: string, stageContext: Record<str
     };
   }, [notify]);
 
-  // When stage changes or state updates, resume tour seamlessly if not explicitly skipped
+  // When stage changes or state updates, resume tour seamlessly if allowed and not explicitly skipped
   useEffect(() => {
+    if (!isTourAllowed) return;
     const state = getTourState();
     if (state.skipped) return;
 
@@ -905,16 +955,21 @@ export function useOnboardingTour(currentStage: string, stageContext: Record<str
     stageContext.environmentConfig,
     stageContext.environmentPlan,
     stageContext.isDemoAccount,
+    isTourAllowed,
     stageContext.hasInteractedPrompt,
     stageContext.hasAppliedDefaults,
   ]);
 
   return {
     tourActive,
+    tourEnabled: isTourAllowed,
     welcomeModalOpen,
     startTour,
     skipTour,
     restartTour,
+    enableTour,
+    disableTour,
+    toggleTour,
     notify,
     highlightStep,
     dismissSpotlight,

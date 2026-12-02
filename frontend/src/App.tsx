@@ -1801,12 +1801,14 @@ function AppInner({
     if (finishTimeoutRef.current) clearTimeout(finishTimeoutRef.current);
     finishTimeoutRef.current = setTimeout(() => {
       if (isError) {
+        setSyncStatus("idle");
         setOperationOverlay({
           status: "error",
           title: `${activeOpTitleRef.current} Alert`,
           subtitle: doneSubtitle || "Operation encountered an error.",
         });
       } else {
+        setSyncStatus("success");
         setOperationOverlay({
           status: "done",
           title: "Done!",
@@ -2432,18 +2434,25 @@ function AppInner({
         subtitle: opSubtitle,
       });
     } else if (isOperating && prevOperatingRef.current) {
-      // Still in loading state, check if msg updated
-      if (msg && operationOverlay && operationOverlay.status === "loading" && operationOverlay.subtitle !== msg) {
-        setOperationOverlay((prev) => (prev ? { ...prev, subtitle: msg } : null));
+      // Still in loading state; avoid overwriting live deploy subtitle or injecting raw HTML
+      if (
+        !isDeployOverlayLoading &&
+        msg &&
+        !/^\s*</.test(msg) &&
+        operationOverlay &&
+        operationOverlay.status === "loading" &&
+        operationOverlay.subtitle !== msg
+      ) {
+        setOperationOverlay((prev) => (prev ? { ...prev, subtitle: msg.slice(0, 260) } : null));
       }
     } else if (!isOperating && prevOperatingRef.current) {
       // Operation completed!
+      setSyncStatus("success");
       // If finishOperationOverlay was already explicitly called by the handler, do not overwrite it.
       if (finishTimeoutRef.current || (operationOverlay && operationOverlay.status !== "loading")) {
         prevOperatingRef.current = isOperating;
         return;
       }
-      setSyncStatus("success");
       const currentMsg = msg || "";
       const lower = currentMsg.toLowerCase();
       const hasHardError =
@@ -4696,10 +4705,36 @@ function AppInner({
               </span>
             </div>
 
-            {(isDemoUser || isDemoAccount) && (
+            {(isDemoUser || isDemoAccount) ? (
               <div className="demo-top-pill" title="Demo Version Account Active">
                 <Lock size={12} /> Demo Version
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={tour.toggleTour}
+                title={tour.tourEnabled ? "Disable Guided Tour" : "Enable Guided Tour"}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "5px 11px",
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  border: tour.tourEnabled
+                    ? "1px solid rgba(56, 189, 248, 0.55)"
+                    : "1px solid rgba(148, 163, 184, 0.35)",
+                  background: tour.tourEnabled
+                    ? "rgba(14, 165, 233, 0.16)"
+                    : "rgba(15, 23, 42, 0.5)",
+                  color: tour.tourEnabled ? "#38bdf8" : "#cbd5e1",
+                }}
+              >
+                <Sparkles size={12} />
+                <span>{tour.tourEnabled ? "Tour: On" : "Enable Tour"}</span>
+              </button>
             )}
 
             {/* Multi-State Live Sync Pill */}
@@ -4773,12 +4808,22 @@ function AppInner({
                     <div
                       className="profile-dropdown-item"
                       onClick={() => {
-                        tour.restartTour();
+                        if (isDemoUser || isDemoAccount) {
+                          tour.restartTour();
+                        } else {
+                          tour.toggleTour();
+                        }
                         setProfileMenuOpen(false);
                       }}
                     >
                       <Sparkles size={14} />
-                      <span>Take a tour</span>
+                      <span>
+                        {isDemoUser || isDemoAccount
+                          ? "Take a tour"
+                          : tour.tourEnabled
+                            ? "Disable Tour Guide"
+                            : "Enable Tour Guide"}
+                      </span>
                     </div>
                     <div
                       className="profile-dropdown-item"
