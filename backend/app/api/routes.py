@@ -431,7 +431,7 @@ def _environment_error(exc: Exception):
     if isinstance(exc,LookupError): raise HTTPException(404,str(exc))
     if isinstance(exc,PermissionError): raise HTTPException(409,str(exc))
     if isinstance(exc,(ValueError,RuntimeError)): raise HTTPException(400,str(exc))
-    raise exc
+    raise HTTPException(500, f"{type(exc).__name__}: {exc}")
 
 @router.get("/health")
 @router.get("/public/health")

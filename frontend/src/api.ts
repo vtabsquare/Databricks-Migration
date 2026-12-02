@@ -47,12 +47,18 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (token()) h.set('Authorization', `Bearer ${token()}`);
     h.set('X-Workspace-Id', getDeviceWorkspaceId());
     const r = await fetch(`${API}${path}`, { ...init, headers: h });
-    const payload = await r.json().catch(() => ({ detail: r.statusText }));
+    const rawText = await r.text().catch(() => '');
+    let payload: any = {};
+    try {
+      payload = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      payload = { detail: rawText || r.statusText || `HTTP ${r.status}` };
+    }
     if (r.status === 401) {
       localStorage.removeItem('mf_token');
       window.dispatchEvent(new Event('auth_expired'));
     }
-    if (!r.ok) throw new Error(payload.detail || r.statusText);
+    if (!r.ok) throw new Error(payload.detail || r.statusText || `HTTP ${r.status}`);
     return payload as T;
   } finally {
     notifyActivity(-1);

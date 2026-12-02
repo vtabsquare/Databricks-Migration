@@ -4342,9 +4342,13 @@ def generate(db: Session, project_id: str, specification_id: str, actor: str) ->
                 current.reviewer = None
                 current.reviewed_at = None
             else:
+                existing_versions = db.scalars(select(MigrationStageArtifactVersion.version).where(
+                    MigrationStageArtifactVersion.artifact_id == artifact.id,
+                )).all()
+                next_version = max([artifact.current_version or 0, *existing_versions]) + 1
                 current = MigrationStageArtifactVersion(
                     id=uid("MSV"), project_id=project_id, artifact_id=artifact.id, node_id=node.id,
-                    version=artifact.current_version + 1, content=content, content_hash=digest,
+                    version=next_version, content=content, content_hash=digest,
                     executable=not errors and not get_settings().prompt_target_validation_required,
                     validation_status="FAILED" if errors else ("PASSED" if not get_settings().prompt_target_validation_required else "TARGET_VALIDATION_REQUIRED"),
                     validation_json=_json({
@@ -4413,8 +4417,11 @@ def generate(db: Session, project_id: str, specification_id: str, actor: str) ->
         spec.current_status = "VALIDATING" if get_settings().prompt_target_validation_required else "PENDING_ARTIFACT_REVIEW"
         db.commit()
     except Exception:
-        spec.current_status = "GENERATION_FAILED"
-        db.commit()
+        db.rollback()
+        spec_row = db.get(PromptSpecification, specification_id)
+        if spec_row:
+            spec_row.current_status = "GENERATION_FAILED"
+            db.commit()
         raise
     return {"specification_id": spec.id, "version": version.version, "status": spec.current_status, "generated": generated}
 

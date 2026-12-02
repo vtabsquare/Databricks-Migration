@@ -2420,6 +2420,10 @@ function AppInner({
         opSubtitle = msg || "Executing operation, please wait...";
       }
 
+      if (operationOverlay && operationOverlay.status === "loading") {
+        prevOperatingRef.current = isOperating;
+        return;
+      }
       setSyncContext(opTitle + "...");
       activeOpTitleRef.current = opTitle;
       setOperationOverlay({
