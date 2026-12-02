@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.services.rules import map_sqlserver_type
 from app.models.entities import (
     MigrationColumn,
     MigrationDependency,
@@ -2529,17 +2530,7 @@ def _bronze_sql(catalog: str, request: dict[str, Any], snapshot: dict[str, Any])
     table = _source_object(snapshot, request["source_refs"][0])
     definitions = []
     for column in table["columns"]:
-        dtype = str(column["data_type"]).upper()
-        if dtype in {"VARCHAR", "NVARCHAR", "CHAR", "NCHAR", "TEXT"}:
-            dtype = "STRING"
-        elif dtype in {"DATETIME", "DATETIME2", "SMALLDATETIME"}:
-            dtype = "TIMESTAMP"
-        elif dtype == "BIT":
-            dtype = "BOOLEAN"
-        elif dtype in {"MONEY", "SMALLMONEY"}:
-            dtype = "DECIMAL(19,4)"
-        elif dtype == "DECIMAL" and column.get("precision"):
-            dtype = f"DECIMAL({column['precision']},{column.get('scale') or 0})"
+        dtype = map_sqlserver_type(column["data_type"], column.get("precision"), column.get("scale"))
         definitions.append(f"  {qident(column['name'])} {dtype}" + ("" if column["nullable"] else " NOT NULL"))
     definitions.extend(["  `_migration_ingested_at` TIMESTAMP", "  `_migration_source_system` STRING"])
     return f"CREATE TABLE IF NOT EXISTS {_fqn(catalog, 'bronze', table['name'])} (\n" + ",\n".join(definitions) + "\n) USING DELTA;"
@@ -3319,15 +3310,7 @@ def _scd2_sql_pipeline(
         pk_cols = table["columns"][:1]
 
     bk_col = pk_cols[0]["target_name"]
-    bk_type = str(pk_cols[0]["data_type"]).upper()
-    if bk_type in {"VARCHAR", "NVARCHAR", "CHAR", "NCHAR", "TEXT"}:
-        bk_type = "STRING"
-    elif bk_type in {"INT", "INTEGER", "SMALLINT", "TINYINT"}:
-        bk_type = "INT"
-    elif bk_type == "BIGINT":
-        bk_type = "BIGINT"
-    else:
-        bk_type = "STRING"
+    bk_type = map_sqlserver_type(pk_cols[0]["data_type"], pk_cols[0].get("precision"), pk_cols[0].get("scale"))
 
     surrogate_key = f"{_stem(target_name)}_sk"
     attr_cols = [c for c in table["columns"] if c["target_name"] != bk_col]
@@ -3351,15 +3334,7 @@ FROM {source_clean_view};"""
     # Target gold Delta table
     attr_defs = []
     for c in attr_cols:
-        dt = str(c["data_type"]).upper()
-        if dt in {"VARCHAR", "NVARCHAR", "CHAR", "NCHAR", "TEXT"}:
-            dt = "STRING"
-        elif dt in {"DATETIME", "DATETIME2", "TIMESTAMP"}:
-            dt = "TIMESTAMP"
-        elif dt in {"DECIMAL", "NUMERIC"}:
-            dt = "DECIMAL(18,2)"
-        elif dt in {"INT", "INTEGER"}:
-            dt = "INT"
+        dt = map_sqlserver_type(c["data_type"], c.get("precision"), c.get("scale"))
         attr_defs.append(f"  `{c['target_name']}` {dt}")
 
     target_defs = [f"  `{surrogate_key}` STRING", f"  `{bk_col}` {bk_type}"] + attr_defs + [
