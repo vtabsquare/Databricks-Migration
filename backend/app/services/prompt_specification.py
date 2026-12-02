@@ -4215,7 +4215,7 @@ def generate(db: Session, project_id: str, specification_id: str, actor: str) ->
     spec = db.get(PromptSpecification, specification_id)
     if not spec or spec.project_id != project_id:
         raise LookupError("Prompt specification not found in project")
-    if spec.current_status != "PLAN_APPROVED":
+    if spec.current_status not in {"PLAN_APPROVED", "GENERATION_FAILED"}:
         raise ValueError("The current prompt plan must be approved before generation")
     version = _current_version(db, spec)
     approval = db.scalars(select(PromptPlanApproval).where(

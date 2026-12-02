@@ -5209,14 +5209,14 @@ function AppInner({
                     )}
 
                     {/* Step 2: Generate Artifacts */}
-                    {promptSpec?.status === "PLAN_APPROVED" && (
+                    {["PLAN_APPROVED", "GENERATION_FAILED"].includes(promptSpec?.status || "") && (
                       <button
-                        className={`btn-primary-blue ${promptSpec?.status === "PLAN_APPROVED" ? "tour-action-highlight" : ""}`}
+                        className="btn-primary-blue tour-action-highlight"
                         data-tour="studio-generate-artifacts-btn"
                         disabled={busy}
                         onClick={generatePromptArtifacts}
                       >
-                        <Sparkles size={14} /> Generate Artifacts
+                        <Sparkles size={14} /> {promptSpec?.status === "GENERATION_FAILED" ? "Retry Generate Artifacts" : "Generate Artifacts"}
                       </button>
                     )}
 
@@ -5258,6 +5258,8 @@ function AppInner({
                         ? "Click 'Approve Exact Plan' first"
                         : promptSpec.status === "PLAN_APPROVED"
                         ? "Click 'Generate Artifacts' first"
+                        : promptSpec.status === "GENERATION_FAILED"
+                        ? "Artifact generation failed — click 'Retry Generate Artifacts'"
                         : ["VALIDATING", "TARGET_VALIDATION_FAILED"].includes(promptSpec.status)
                         ? "Click 'Validate in Databricks' first"
                         : promptSpec.status === "PENDING_ARTIFACT_REVIEW"
