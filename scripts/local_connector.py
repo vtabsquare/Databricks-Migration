@@ -102,6 +102,8 @@ def normalize_engine(value: str | None) -> str:
         "MARIADB": "MYSQL",
         "MSSQL": "SQLSERVER",
         "SQL_SERVER": "SQLSERVER",
+        "APACHE_HIVE": "HIVE",
+        "HIVESERVER2": "HIVE",
     }
     raw = str(value or "SQLSERVER").strip().upper()
     return aliases.get(raw, raw)
@@ -112,7 +114,7 @@ def quote_identifier(name: str, engine: str = "SQLSERVER") -> str:
     clean = str(name).replace("\x00", "")
     if engine == "SQLSERVER":
         return "[" + clean.replace("]", "]]") + "]"
-    if engine == "MYSQL":
+    if engine in {"MYSQL", "HIVE"}:
         return "`" + clean.replace("`", "``") + "`"
     return '"' + clean.replace('"', '""') + '"'
 
@@ -1078,10 +1080,10 @@ class UniversalLocalAgent:
         self.source_id = source_id
         self.engine = normalize_engine(engine)
         self.server = server
-        self.port = port or {"SQLSERVER": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521}.get(self.engine, 3306)
+        self.port = port or {"SQLSERVER": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521, "HIVE": 10000}.get(self.engine, 3306)
         self.database = database
         self.configured_database = database
-        self.schema = schema or ("public" if self.engine == "POSTGRESQL" else database if self.engine == "MYSQL" else "")
+        self.schema = schema or ("public" if self.engine == "POSTGRESQL" else database if self.engine in {"MYSQL", "HIVE"} else "")
         self.username = username
         self.password = password
         self.connection_string = connection_string
@@ -1163,6 +1165,23 @@ class UniversalLocalAgent:
                         last_err = e_sid
                         continue
             raise last_err
+
+        if eng == "HIVE":
+            try:
+                from pyhive import hive
+            except ImportError:
+                raise RuntimeError("pyhive module missing. Install with: pip install pyhive thrift pure-sasl thrift_sasl")
+            auth_mode = "CUSTOM" if self.password else "NONE"
+            kwargs = {
+                "host": self.server,
+                "port": int(self.port or 10000),
+                "database": self.database or "default",
+                "username": self.username or "hive",
+                "auth": auth_mode,
+            }
+            if self.password:
+                kwargs["password"] = self.password
+            return hive.connect(**kwargs)
 
         raise ValueError(f"Unsupported database engine: {eng}")
 
@@ -1257,8 +1276,8 @@ class UniversalLocalAgent:
             task_engine = normalize_engine(task["engine"])
             if task_engine != self.engine:
                 self.engine = task_engine
-                if not self.port or self.port in {1433, 3306, 5432, 1521}:
-                    self.port = int(task.get("port") or {"SQLSERVER": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521}.get(self.engine, 5432))
+                if not self.port or self.port in {1433, 3306, 5432, 1521, 10000}:
+                    self.port = int(task.get("port") or {"SQLSERVER": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521, "HIVE": 10000}.get(self.engine, 5432))
         if task.get("schema") and not self.schema:
             self.schema = task["schema"]
 
@@ -1286,6 +1305,19 @@ class UniversalLocalAgent:
                     cur.execute("SELECT SYS_CONTEXT('USERENV','DB_NAME'), USER FROM dual")
                     row = cur.fetchone()
                     return {"ok": True, "engine": "ORACLE", "database": row[0], "user": row[1], "product_version": "Oracle"}
+                elif self.engine == "HIVE":
+                    cur = conn.cursor()
+                    try:
+                        cur.execute("SELECT current_database(), version()")
+                        row = cur.fetchone()
+                        db_n = row[0] if row else (self.database or "default")
+                        ver = row[1] if row and len(row) > 1 else "HiveServer2"
+                    except Exception:
+                        cur.execute("SELECT 1")
+                        cur.fetchone()
+                        db_n = self.database or "default"
+                        ver = "HiveServer2"
+                    return {"ok": True, "engine": "HIVE", "database": db_n, "user": self.username or "hive", "product_version": f"Apache Hive {ver}"}
             finally:
                 conn.close()
 
@@ -1355,7 +1387,7 @@ class UniversalLocalAgent:
                         if self.engine == "SQLSERVER":
                             where_clause = f" WHERE {wm_ident} > ?"
                             params.append(wm_val)
-                        elif self.engine in {"MYSQL", "POSTGRESQL"}:
+                        elif self.engine in {"MYSQL", "POSTGRESQL", "HIVE"}:
                             where_clause = f" WHERE {wm_ident} > %s"
                             params.append(wm_val)
                         elif self.engine == "ORACLE":
@@ -1365,7 +1397,7 @@ class UniversalLocalAgent:
                 if self.engine == "SQLSERVER":
                     top = f"TOP ({int(limit)}) " if limit else ""
                     sql = f"SELECT {top}{proj} FROM {table_sql}{where_clause}{order_clause}"
-                elif self.engine in {"MYSQL", "POSTGRESQL"}:
+                elif self.engine in {"MYSQL", "POSTGRESQL", "HIVE"}:
                     lim = f" LIMIT {int(limit)}" if limit else ""
                     sql = f"SELECT {proj} FROM {table_sql}{where_clause}{order_clause}{lim}"
                 elif self.engine == "ORACLE":
@@ -1437,7 +1469,7 @@ class UniversalLocalAgent:
             if self.engine == "SQLSERVER":
                 top = f"TOP ({int(max_rows)}) " if max_rows else ""
                 sql = f"SELECT {top}{proj} FROM {table_sql}"
-            elif self.engine in {"MYSQL", "POSTGRESQL"}:
+            elif self.engine in {"MYSQL", "POSTGRESQL", "HIVE"}:
                 lim = f" LIMIT {int(max_rows)}" if max_rows else ""
                 sql = f"SELECT {proj} FROM {table_sql}{lim}"
             elif self.engine == "ORACLE":
@@ -1624,6 +1656,55 @@ class UniversalLocalAgent:
                 keys = [dict(zip([d[0].lower() for d in cur.description], r)) for r in cur.fetchall()]
                 return self._build_canonical(self.database, objs, cols, keys, [])
 
+            elif eng == "HIVE":
+                import re as _re
+                db_name = (self.database or "default").strip()
+                objs = []
+                cols = []
+                views = set()
+                try:
+                    cur.execute(f"SHOW VIEWS IN {quote_identifier(db_name, 'HIVE')}")
+                    views = {str(r[0]).strip().lower() for r in cur.fetchall() if r and r[0]}
+                except Exception:
+                    views = set()
+                cur.execute(f"SHOW TABLES IN {quote_identifier(db_name, 'HIVE')}")
+                table_names = [str(r[0]).strip() for r in cur.fetchall() if r and r[0]]
+                for tbl in table_names:
+                    objs.append({
+                        "schema_name": db_name,
+                        "object_name": tbl,
+                        "object_type": "VIEW" if tbl.lower() in views else "TABLE",
+                    })
+                    cur.execute(f"DESCRIBE {qualified_table(db_name, tbl, 'HIVE')}")
+                    ordinal = 0
+                    for row in cur.fetchall():
+                        col_name = str(row[0] or "").strip() if len(row) > 0 else ""
+                        raw_type = str(row[1] or "").strip() if len(row) > 1 else ""
+                        if not col_name or col_name.startswith("#"):
+                            if col_name.startswith("# Partition"):
+                                break
+                            continue
+                        ordinal += 1
+                        precision = None
+                        scale = None
+                        m_dec = _re.match(r"^(?:decimal|numeric)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)$", raw_type.lower())
+                        if m_dec:
+                            precision = int(m_dec.group(1))
+                            scale = int(m_dec.group(2))
+                        cols.append({
+                            "schema_name": db_name,
+                            "object_name": tbl,
+                            "column_name": col_name,
+                            "ordinal": ordinal,
+                            "data_type": raw_type,
+                            "max_length": None,
+                            "precision": precision,
+                            "scale": scale,
+                            "is_nullable": "YES",
+                            "column_default": None,
+                        })
+                return self._build_canonical(db_name, objs, cols, [], [])
+
         finally:
             conn.close()
 
@@ -1632,7 +1713,7 @@ class UniversalLocalAgent:
         for column in cols:
             key = (str(column["schema_name"]), str(column["object_name"]))
             data_type = str(column.get("data_type") or column.get("declared_data_type") or "").lower()
-            if self.engine in {"POSTGRESQL", "MYSQL", "ORACLE"} and data_type.startswith("timestamp"):
+            if self.engine in {"POSTGRESQL", "MYSQL", "ORACLE", "HIVE"} and data_type.startswith("timestamp"):
                 data_type = "datetime"
             default = column.get("column_default") or column.get("default_definition")
             extra_val = str(column.get("extra") or "").lower()

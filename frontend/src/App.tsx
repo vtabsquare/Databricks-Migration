@@ -6897,9 +6897,9 @@ function AppInner({
                               <span className="project-id-mono">{s.profile_name}</span>
                             </td>
                             <td>
-                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" || s.engine === "HIVE" ? (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "HIVE" ? "rgba(245, 158, 11, 0.14)" : s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "HIVE" ? "#d97706" : s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "HIVE" ? "1px solid rgba(245, 158, 11, 0.35)" : s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
-                                  {s.engine === "HIVE" ? <Database size={12} /> : <Cloud size={12} />} {s.engine === "HIVE" ? "Direct HiveServer2" : "Direct Cloud"}
+                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" ? (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
+                                  <Cloud size={12} /> Direct Cloud
                                 </span>
                               ) : (
                                 <SourceConnectorControl projectId={pid} source={s} onlyStatus />
@@ -6927,7 +6927,7 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && s.engine !== "HIVE" && (
+                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && (
                                   <div
                                     data-tour="connector-agent-wrapper"
                                     style={{ display: "inline-flex" }}

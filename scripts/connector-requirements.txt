@@ -5,3 +5,7 @@ psycopg2-binary==2.9.10
 oracledb==2.5.1
 pyarrow>=14.0.0
 cryptography>=42.0.0
+pyhive>=0.7.0
+thrift>=0.20.0
+pure-sasl>=0.6.2
+thrift_sasl>=0.4.3
