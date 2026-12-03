@@ -79,6 +79,9 @@ class SourceIn(BaseModel):
     role: str | None = None
     account: str | None = None
     location: str | None = None
+    endpoints: str | None = None
+    data_path: str | None = None
+    api_key_header: str | None = None
 class SnapshotIn(BaseModel): source_id:str; snapshot:dict
 class MappingIn(BaseModel): environment:str="DEV"; catalog:str
 class ArtifactIn(BaseModel): object_id:str; environment:str="DEV"
@@ -1346,7 +1349,7 @@ def source_test(project_id:str,source_id:str,db:Session=Depends(get_db),current_
     if is_demo_user(current_user.get("sub")):
         return get_demo_mock_test_result(src)
     try:
-        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY"}
+        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY", "REST_API"}
         conn_meta = connector_info(src.id)
         if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             result = connector_request(src.id, "test")
@@ -1378,7 +1381,7 @@ def discovery_live(project_id:str,source_id:str,db:Session=Depends(get_db),curre
             pass
         return {"counts": counts, "database": snap.get("database"), "objects": len(snap.get("objects", []))}
     try:
-        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY"}
+        is_cloud_direct = normalize_engine(src.engine) in {"SNOWFLAKE", "BIGQUERY", "REST_API"}
         conn_meta = connector_info(src.id)
         if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             connector_request(src.id, "test")
@@ -1577,7 +1580,8 @@ def source_create(project_id:str,data:SourceIn,db:Session=Depends(get_db),_=Depe
             "service_name": data.service_name, "sid": data.sid,
             "auth_mode": data.connection_mode or data.auth_mode, "driver": data.driver,
             "warehouse": data.warehouse, "role": data.role, "account": data.account,
-            "location": data.location,
+            "location": data.location, "endpoints": data.endpoints,
+            "data_path": data.data_path, "api_key_header": data.api_key_header,
             "location": data.location,
         }.items() if value not in (None, "")}
         s=add_source(db,project_id,data.profile_name.strip(),data.server_name.strip(),data.database_name.strip(),
@@ -1620,7 +1624,8 @@ def source_update(project_id: str, source_id: str, data: SourceIn, db: Session =
             "service_name": data.service_name, "sid": data.sid,
             "auth_mode": data.connection_mode or data.auth_mode, "driver": data.driver,
             "warehouse": data.warehouse, "role": data.role, "account": data.account,
-            "location": data.location,
+            "location": data.location, "endpoints": data.endpoints,
+            "data_path": data.data_path, "api_key_header": data.api_key_header,
         }.items() if value not in (None, "")}
         src.options_json = json.dumps(options, sort_keys=True)
         

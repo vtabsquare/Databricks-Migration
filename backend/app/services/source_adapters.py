@@ -13,8 +13,8 @@ from app.core.config import get_settings
 from app.models.entities import MigrationColumn, MigrationObject, MigrationSource
 
 
-SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY", "HIVE")
-DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443, "HIVE": 10000}
+SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY", "HIVE", "REST_API")
+DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443, "HIVE": 10000, "REST_API": 443}
 DEFAULT_SCHEMAS = {"POSTGRESQL": "public", "SNOWFLAKE": "PUBLIC"}
 
 
@@ -30,6 +30,9 @@ def normalize_engine(value: str | None) -> str:
         "GOOGLE_BIGQUERY": "BIGQUERY",
         "APACHE_HIVE": "HIVE",
         "HIVESERVER2": "HIVE",
+        "REST": "REST_API",
+        "API": "REST_API",
+        "HTTP_API": "REST_API",
     }
     engine = aliases.get(str(value or "SQLSERVER").strip().upper(), str(value or "SQLSERVER").strip().upper())
     if engine not in SUPPORTED_ENGINES:
@@ -814,6 +817,283 @@ class HiveAdapter(DBAPIAdapter):
         return _canonical_snapshot(db_name, objects, columns, [], self.engine)
 
 
+class _RestApiCursor:
+    """Lightweight DBAPI-like cursor wrapper over fetched REST API JSON records."""
+
+    def __init__(self, rows: list[tuple], col_names: list[str]):
+        self._rows = rows
+        self._idx = 0
+        self.description = [(name,) for name in col_names]
+
+    def fetchmany(self, size: int = 1000) -> list[tuple]:
+        batch = self._rows[self._idx : self._idx + size]
+        self._idx += len(batch)
+        return batch
+
+    def fetchall(self) -> list[tuple]:
+        rest = self._rows[self._idx :]
+        self._idx = len(self._rows)
+        return rest
+
+    def fetchone(self) -> tuple | None:
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class RestApiAdapter(BaseDatabaseAdapter):
+    engine = "REST_API"
+
+    def _base_url(self) -> str:
+        raw = str(self.source.server_name or "").strip().rstrip("/")
+        if not raw:
+            raise ValueError("Base URL is required for REST API source")
+        if not raw.startswith(("http://", "https://")):
+            scheme = "http://" if raw.startswith(("localhost", "127.0.0.1")) else "https://"
+            raw = f"{scheme}{raw}"
+        from urllib.parse import urlparse
+
+        parsed = urlparse(raw)
+        if parsed.port is None and self.source.port and int(self.source.port) not in {80, 443}:
+            netloc = f"{parsed.hostname}:{int(self.source.port)}"
+            raw = f"{parsed.scheme}://{netloc}{parsed.path}"
+        return raw.rstrip("/")
+
+    def _endpoints(self) -> list[str]:
+        raw = str(self.options.get("endpoints") or self.source.schema_name or "").strip()
+        items = [ep.strip().strip("/") for ep in raw.replace("\n", ",").split(",") if ep.strip()]
+        return items
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        auth_mode = str(self.options.get("auth_mode") or "NONE").strip().upper()
+        secret = (decrypt_password(self.source.credential_ciphertext) or "").strip()
+        username = (self.source.username or "").strip()
+        if auth_mode == "BEARER" and secret:
+            headers["Authorization"] = secret if secret.lower().startswith("bearer ") else f"Bearer {secret}"
+        elif auth_mode == "API_KEY" and secret:
+            hdr_name = str(self.options.get("api_key_header") or "X-API-Key").strip() or "X-API-Key"
+            headers[hdr_name] = secret
+        elif auth_mode == "BASIC" and (username or secret):
+            token = base64.b64encode(f"{username}:{secret}".encode("utf-8")).decode("ascii")
+            headers["Authorization"] = f"Basic {token}"
+        return headers
+
+    def _extract_records(self, payload: Any) -> tuple[list[dict[str, Any]], int | None, bool]:
+        data_path = str(self.options.get("data_path") or "").strip()
+        total_hint: int | None = None
+        has_more = False
+        target = payload
+        if isinstance(payload, dict):
+            if isinstance(payload.get("total"), int):
+                total_hint = payload["total"]
+            if isinstance(payload.get("has_more"), bool):
+                has_more = payload["has_more"]
+            elif payload.get("next"):
+                has_more = True
+        if data_path and isinstance(payload, dict):
+            for part in data_path.split("."):
+                if isinstance(target, dict) and part in target:
+                    target = target[part]
+                else:
+                    target = []
+                    break
+        elif isinstance(payload, dict):
+            for key in ("data", "results", "items", "records", "value"):
+                if isinstance(payload.get(key), list):
+                    target = payload[key]
+                    break
+            else:
+                list_vals = [v for v in payload.values() if isinstance(v, list)]
+                target = list_vals[0] if list_vals else [payload]
+        if not isinstance(target, list):
+            target = [target] if isinstance(target, dict) else []
+        rows = [r for r in target if isinstance(r, dict)]
+        return rows, total_hint, has_more
+
+    def _fetch_endpoint_rows(self, endpoint: str, *, max_rows: int | None = None) -> tuple[list[dict[str, Any]], int | None]:
+        import httpx
+
+        base = self._base_url()
+        ep = endpoint.strip().lstrip("/")
+        url = f"{base}/{ep}" if ep else base
+        headers = self._headers()
+        all_rows: list[dict[str, Any]] = []
+        total_hint: int | None = None
+        page = 1
+        page_size = min(200, max_rows) if max_rows else 200
+        seen_first_page: str | None = None
+
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            while True:
+                resp = client.get(url, headers=headers, params={"page": page, "limit": page_size})
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"REST API {url} returned HTTP {resp.status_code}: {resp.text[:200]}")
+                payload = resp.json()
+                rows, t_hint, has_more = self._extract_records(payload)
+                if t_hint is not None and total_hint is None:
+                    total_hint = t_hint
+                if not rows:
+                    break
+                sig = json.dumps(rows[0], sort_keys=True, default=str)
+                if page > 1 and sig == seen_first_page:
+                    break
+                if page == 1:
+                    seen_first_page = sig
+                all_rows.extend(rows)
+                if max_rows and len(all_rows) >= max_rows:
+                    all_rows = all_rows[:max_rows]
+                    break
+                if not has_more and (len(rows) < page_size or (total_hint is not None and len(all_rows) >= total_hint)):
+                    break
+                page += 1
+        return all_rows, total_hint
+
+    @staticmethod
+    def _infer_type(val: Any) -> str:
+        import re as _re
+
+        if isinstance(val, bool):
+            return "boolean"
+        if isinstance(val, int):
+            return "bigint"
+        if isinstance(val, float):
+            return "double"
+        if isinstance(val, str):
+            s = val.strip()
+            if _re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?", s):
+                return "datetime"
+            if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+                return "date"
+        return "string"
+
+    @staticmethod
+    def _serialize_val(val: Any) -> Any:
+        if isinstance(val, (dict, list)):
+            return json.dumps(val, default=str)
+        return val
+
+    def quote_identifier(self, value):
+        return "`" + str(value).replace("`", "") + "`"
+
+    def qualified(self, schema, name):
+        ns = schema or self.source.database_name or "api"
+        return f"{self.quote_identifier(ns)}.{self.quote_identifier(name)}"
+
+    def test_connection(self):
+        import httpx
+
+        base = self._base_url()
+        endpoints = self._endpoints()
+        headers = self._headers()
+        probe_url = f"{base}/{endpoints[0]}" if endpoints else base
+        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+            resp = client.get(probe_url, headers=headers, params={"page": 1, "limit": 1} if endpoints else None)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"REST API returned HTTP {resp.status_code} at {probe_url}")
+            resp.json()
+        return {
+            "ok": True,
+            "engine": self.engine,
+            "database": self.source.database_name or base,
+            "endpoints": endpoints,
+            "user": self.source.username or str(self.options.get("auth_mode") or "NONE"),
+            "product_version": f"REST API ({len(endpoints) or 1} endpoint(s))",
+        }
+
+    def count_rows(self, table: MigrationObject) -> int:
+        rows, total_hint = self._fetch_endpoint_rows(table.object_name)
+        return total_hint if total_hint is not None else len(rows)
+
+    @contextmanager
+    def open_table_cursor(self, table, columns, *, batch_size, offset=0, max_rows=None):
+        fetch_limit = (offset + max_rows) if max_rows else None
+        raw_rows, _ = self._fetch_endpoint_rows(table.object_name, max_rows=fetch_limit)
+        if offset:
+            raw_rows = raw_rows[offset:]
+        if max_rows:
+            raw_rows = raw_rows[:max_rows]
+        col_names = [c.column_name for c in columns] if columns else (list(raw_rows[0].keys()) if raw_rows else [])
+        tuples = [tuple(self._serialize_val(r.get(col)) for col in col_names) for r in raw_rows]
+        yield _RestApiCursor(tuples, col_names)
+
+    @contextmanager
+    def open_delta_cursor(self, table, columns, watermark_col, watermark_val, *, batch_size, max_rows=None):
+        raw_rows, _ = self._fetch_endpoint_rows(table.object_name)
+        if watermark_val is not None and str(watermark_val).strip():
+            raw_rows = [r for r in raw_rows if str(r.get(watermark_col) or "") > str(watermark_val)]
+        raw_rows.sort(key=lambda r: str(r.get(watermark_col) or ""))
+        if max_rows:
+            raw_rows = raw_rows[:max_rows]
+        col_names = [c.column_name for c in columns] if columns else (list(raw_rows[0].keys()) if raw_rows else [])
+        tuples = [tuple(self._serialize_val(r.get(col)) for col in col_names) for r in raw_rows]
+        yield _RestApiCursor(tuples, col_names)
+
+    def discover_catalog(self):
+        endpoints = self._endpoints()
+        if not endpoints:
+            raise ValueError("Please specify at least one REST API endpoint (e.g. customers, orders, products)")
+        ns = (self.source.database_name or "rest_api").strip()
+        objects: list[dict[str, Any]] = []
+        columns: list[dict[str, Any]] = []
+        constraints: list[dict[str, Any]] = []
+        for ep in endpoints:
+            tbl_name = ep.split("/")[-1] or ep
+            sample_rows, _ = self._fetch_endpoint_rows(ep, max_rows=50)
+            objects.append({"schema_name": ns, "object_name": tbl_name, "object_type": "TABLE"})
+            col_order: list[str] = []
+            col_types: dict[str, str] = {}
+            for row in sample_rows:
+                for k, v in row.items():
+                    if k not in col_types:
+                        col_order.append(k)
+                        col_types[k] = "string"
+                    if v is not None:
+                        inferred = self._infer_type(v)
+                        if col_types[k] == "string" and inferred != "string":
+                            col_types[k] = inferred
+                        elif col_types[k] == "bigint" and inferred == "double":
+                            col_types[k] = "double"
+            for idx, col_name in enumerate(col_order, start=1):
+                columns.append({
+                    "schema_name": ns,
+                    "object_name": tbl_name,
+                    "column_name": col_name,
+                    "ordinal": idx,
+                    "data_type": col_types[col_name],
+                    "max_length": None,
+                    "precision": None,
+                    "scale": None,
+                    "is_nullable": "YES",
+                    "column_default": None,
+                    "is_identity": "NO",
+                })
+            # Heuristic primary key detection for Silver/Gold MERGE & star-schema joins
+            singular = tbl_name.lower().rstrip("s")
+            pk_col = next(
+                (c for c in col_order if c.lower() in {"id", f"{tbl_name.lower()}_id", f"{tbl_name.lower()}id", f"{singular}_id", f"{singular}id"}),
+                None,
+            )
+            if pk_col:
+                constraints.append({
+                    "schema_name": ns,
+                    "object_name": tbl_name,
+                    "constraint_name": f"PK_{tbl_name}",
+                    "constraint_type": "PRIMARY KEY",
+                    "column_name": pk_col,
+                    "ordinal": 1,
+                })
+        return _canonical_snapshot(ns, objects, columns, constraints, self.engine)
+
+
 def _canonical_snapshot(database: str, objects: list[dict], columns: list[dict], constraints: list[dict], engine: str) -> dict[str, Any]:
     by_object: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for column in columns:
@@ -860,5 +1140,6 @@ def adapter_for_source(source: MigrationSource) -> BaseDatabaseAdapter:
         "SNOWFLAKE": SnowflakeAdapter,
         "BIGQUERY": BigQueryAdapter,
         "HIVE": HiveAdapter,
+        "REST_API": RestApiAdapter,
     }[normalize_engine(source.engine)]
     return adapter(source)

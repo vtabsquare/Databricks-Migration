@@ -94,7 +94,7 @@ type Source = {
   profile_name: string;
   server_name: string;
   database_name: string;
-  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY" | "HIVE";
+  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY" | "HIVE" | "REST_API";
   port?: number;
   schema_name?: string;
   username?: string;
@@ -109,6 +109,7 @@ const SOURCE_ENGINES = {
   SNOWFLAKE: { label: "Snowflake", port: 443, schema: "PUBLIC", color: "#29b5e8" },
   BIGQUERY: { label: "GCP BigQuery", port: 443, schema: "", color: "#4285F4" },
   HIVE: { label: "Apache Hive", port: 10000, schema: "", color: "#f59e0b" },
+  REST_API: { label: "REST API", port: 443, schema: "", color: "#10b981" },
 } as const;
 type Inv = {
   id: string;
@@ -1027,15 +1028,19 @@ function buildMasterMedallionTemplate(inv?: any[], src?: any[], selectedIds?: st
   const isSelective = Boolean(selectedIds && selectedIds.length > 0 && selectedIds.length < (inv?.length || 0));
   const selectedTableNames = selected.map((x) => x.name);
 
+  const isRestApi = engineKey === "REST_API";
+  const noun = isRestApi ? "source" : engineKey === "BIGQUERY" ? "project" : "database";
+  const itemNoun = isRestApi ? "API endpoints" : "source tables";
+
   const bronzeDesc = isSelective
-    ? `Bronze: Ingest selected source tables (${selectedTableNames.join(", ")}) into Delta Lake with 100% schema fidelity and raw auditing.`
-    : `Bronze: Ingest all discovered source tables into Delta Lake with 100% schema fidelity and raw auditing.`;
+    ? `Bronze: Ingest selected ${itemNoun} (${selectedTableNames.join(", ")}) into Delta Lake with 100% schema fidelity and raw auditing.`
+    : `Bronze: Ingest all discovered ${itemNoun} into Delta Lake with 100% schema fidelity and raw auditing.`;
 
   const silverDesc = isSelective
-    ? `Silver: Create cleaned and conformed views for selected tables (${selectedTableNames.join(", ")}) with canonical column naming, deduplication, and data quality validation; calculate transaction amounts; create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys.`
-    : `Silver: Create cleaned and conformed views for all tables with canonical column naming, deduplication, and data quality validation; calculate transaction amounts; create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys.`;
+    ? `Silver: Create cleaned and conformed views for selected ${isRestApi ? "endpoints" : "tables"} (${selectedTableNames.join(", ")}) with canonical column naming, deduplication, and data quality validation; calculate transaction amounts; create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys.`
+    : `Silver: Create cleaned and conformed views for all ${isRestApi ? "endpoints" : "tables"} with canonical column naming, deduplication, and data quality validation; calculate transaction amounts; create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys.`;
 
-  return `Migrate the ${enginePrefix}database ${srcName} to Databricks DEV. ${bronzeDesc} ${silverDesc} Gold: Construct a dimensional star schema with conformed dimension tables, line-item fact tables with dimensional foreign keys, and monthly executive KPI aggregation marts.`;
+  return `Migrate the ${enginePrefix}${noun} ${srcName} to Databricks DEV. ${bronzeDesc} ${silverDesc} Gold: Construct a dimensional star schema with conformed dimension tables, line-item fact tables with dimensional foreign keys, and monthly executive KPI aggregation marts.`;
 }
 
 export default function App() {
@@ -1255,6 +1260,9 @@ function AppInner({
     warehouse: "",
     role: "",
     location: "",
+    endpoints: "",
+    data_path: "",
+    api_key_header: "X-API-Key",
   });
   const [testedSource, setTestedSource] = useState<Source | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -2672,6 +2680,9 @@ function AppInner({
       warehouse: "",
       role: "",
       location: "",
+      endpoints: "",
+      data_path: "",
+      api_key_header: "X-API-Key",
     });
     setNewSourceModalOpen(true);
   }
@@ -2700,6 +2711,9 @@ function AppInner({
       warehouse: opts.warehouse || "",
       role: opts.role || "",
       location: opts.location || "",
+      endpoints: opts.endpoints || "",
+      data_path: opts.data_path || "",
+      api_key_header: opts.api_key_header || "X-API-Key",
     });
     setNewSourceModalOpen(true);
   }
@@ -2740,11 +2754,14 @@ function AppInner({
         service_name: newSourceForm.engine === "ORACLE" ? newSourceForm.service_name.trim() || database_name.trim() : undefined,
         sid: newSourceForm.engine === "ORACLE" && newSourceForm.oracle_connection_type === "SID" ? newSourceForm.sid.trim() : undefined,
         connection_mode: newSourceForm.engine === "ORACLE" ? newSourceForm.oracle_mode : undefined,
-        auth_mode: newSourceForm.engine === "SQLSERVER" || newSourceForm.engine === "HIVE" ? newSourceForm.auth_mode : undefined,
+        auth_mode: newSourceForm.engine === "SQLSERVER" || newSourceForm.engine === "HIVE" || newSourceForm.engine === "REST_API" ? newSourceForm.auth_mode : undefined,
         driver: newSourceForm.engine === "SQLSERVER" ? newSourceForm.driver : undefined,
         warehouse: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.warehouse.trim() || undefined : undefined,
         role: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.role.trim() || undefined : undefined,
         location: newSourceForm.engine === "BIGQUERY" ? newSourceForm.location.trim() || undefined : undefined,
+        endpoints: newSourceForm.engine === "REST_API" ? newSourceForm.endpoints.trim() || undefined : undefined,
+        data_path: newSourceForm.engine === "REST_API" ? newSourceForm.data_path.trim() || undefined : undefined,
+        api_key_header: newSourceForm.engine === "REST_API" ? newSourceForm.api_key_header.trim() || undefined : undefined,
       };
 
       if (editingSource) {
@@ -2783,6 +2800,9 @@ function AppInner({
         warehouse: "",
         role: "",
         location: "",
+        endpoints: "",
+        data_path: "",
+        api_key_header: "X-API-Key",
       });
       await refresh();
     });
@@ -6897,9 +6917,9 @@ function AppInner({
                               <span className="project-id-mono">{s.profile_name}</span>
                             </td>
                             <td>
-                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" ? (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
-                                  <Cloud size={12} /> Direct Cloud
+                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" || s.engine === "REST_API" ? (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "REST_API" ? "rgba(16, 185, 129, 0.12)" : s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "REST_API" ? "#059669" : s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "REST_API" ? "1px solid rgba(16, 185, 129, 0.35)" : s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
+                                  <Cloud size={12} /> {s.engine === "REST_API" ? "Direct API" : "Direct Cloud"}
                                 </span>
                               ) : (
                                 <SourceConnectorControl projectId={pid} source={s} onlyStatus />
@@ -6927,7 +6947,7 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && (
+                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && s.engine !== "REST_API" && (
                                   <div
                                     data-tour="connector-agent-wrapper"
                                     style={{ display: "inline-flex" }}
@@ -7276,14 +7296,18 @@ function AppInner({
                                   className={`source-engine-tile ${newSourceForm.engine === engine ? "active" : ""}`}
                                   style={{ "--engine-color": item.color } as React.CSSProperties}
                                   onClick={() => setNewSourceForm({
-                                    ...newSourceForm, engine, port: item.port, schema_name: item.schema,
-                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : `${item.label}1`,
-                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : (newSourceForm.server_name === "bigquery.googleapis.com" ? "localhost" : newSourceForm.server_name),
+                                    ...newSourceForm, engine,
+                                    port: engine === "REST_API" ? 9000 : item.port,
+                                    schema_name: item.schema,
+                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : engine === "REST_API" ? "RestAPI1" : `${item.label}1`,
+                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : engine === "REST_API" ? "http://127.0.0.1:9000" : (newSourceForm.server_name === "bigquery.googleapis.com" || newSourceForm.server_name === "http://127.0.0.1:9000" ? "localhost" : newSourceForm.server_name),
+                                    database_name: engine === "REST_API" ? (newSourceForm.database_name || "MigrationDemoAPI") : newSourceForm.database_name,
+                                    endpoints: engine === "REST_API" ? (newSourceForm.endpoints || "customers, products, orders, orderitems, payments") : newSourceForm.endpoints,
                                     username: engine === "HIVE" ? (newSourceForm.username || "hive") : newSourceForm.username,
-                                    auth_mode: engine === "SQLSERVER" ? "WINDOWS" : engine === "HIVE" ? "NONE" : "PASSWORD",
+                                    auth_mode: engine === "SQLSERVER" ? "WINDOWS" : (engine === "HIVE" || engine === "REST_API") ? "NONE" : "PASSWORD",
                                   })}>
                                   <div className="source-engine-icon-wrap">
-                                    {engine === "SNOWFLAKE" || engine === "BIGQUERY" ? <Cloud size={18} /> : <Database size={18} />}
+                                    {engine === "SNOWFLAKE" || engine === "BIGQUERY" || engine === "REST_API" ? <Cloud size={18} /> : <Database size={18} />}
                                   </div>
                                   <b>{item.label}</b>
                                   <span>Port {item.port}</span>
@@ -7291,20 +7315,26 @@ function AppInner({
                               );
                             })}
                           </div>
-                          {(newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY") && (
+                          {(newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY" || newSourceForm.engine === "REST_API") && (
                             <div
                               role="status"
                               style={{
                                 marginTop: 12,
                                 padding: "12px 14px",
                                 borderRadius: 10,
-                                background: newSourceForm.engine === "BIGQUERY"
+                                background: newSourceForm.engine === "REST_API"
+                                  ? "linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(6, 182, 212, 0.10))"
+                                  : newSourceForm.engine === "BIGQUERY"
                                   ? "linear-gradient(135deg, rgba(66, 133, 244, 0.14), rgba(52, 168, 83, 0.10))"
                                   : "linear-gradient(135deg, rgba(41, 181, 232, 0.14), rgba(37, 99, 235, 0.10))",
-                                border: newSourceForm.engine === "BIGQUERY"
+                                border: newSourceForm.engine === "REST_API"
+                                  ? "1px solid rgba(16, 185, 129, 0.55)"
+                                  : newSourceForm.engine === "BIGQUERY"
                                   ? "1px solid rgba(66, 133, 244, 0.55)"
                                   : "1px solid rgba(41, 181, 232, 0.55)",
-                                boxShadow: newSourceForm.engine === "BIGQUERY"
+                                boxShadow: newSourceForm.engine === "REST_API"
+                                  ? "0 0 18px rgba(16, 185, 129, 0.2)"
+                                  : newSourceForm.engine === "BIGQUERY"
                                   ? "0 0 18px rgba(66, 133, 244, 0.22)"
                                   : "0 0 18px rgba(41, 181, 232, 0.25)",
                                 display: "flex",
@@ -7317,7 +7347,7 @@ function AppInner({
                                   width: 30,
                                   height: 30,
                                   borderRadius: 8,
-                                  background: newSourceForm.engine === "BIGQUERY" ? "#2563eb" : "#0284c7",
+                                  background: newSourceForm.engine === "REST_API" ? "#059669" : newSourceForm.engine === "BIGQUERY" ? "#2563eb" : "#0284c7",
                                   color: "#ffffff",
                                   display: "flex",
                                   alignItems: "center",
@@ -7329,11 +7359,13 @@ function AppInner({
                                 <Cloud size={16} />
                               </div>
                               <div style={{ fontSize: 12, lineHeight: 1.45, color: "#0c4a6e" }}>
-                                <div style={{ fontWeight: 700, fontSize: 12.5, color: "#0369a1", marginBottom: 2 }}>
-                                  Direct Cloud Connection — No Local Connector Needed
+                                <div style={{ fontWeight: 700, fontSize: 12.5, color: newSourceForm.engine === "REST_API" ? "#047857" : "#0369a1", marginBottom: 2 }}>
+                                  Direct Cloud / HTTP Connection — No Local Connector Needed
                                 </div>
                                 <div>
-                                  {newSourceForm.engine === "BIGQUERY"
+                                  {newSourceForm.engine === "REST_API"
+                                    ? <>REST API connects directly over HTTP/HTTPS and auto-infers table schemas from JSON endpoints. You do <b>not</b> need the Local Connector Agent.</>
+                                    : newSourceForm.engine === "BIGQUERY"
                                     ? <>Google BigQuery connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>
                                     : <>Snowflake connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>}
                                 </div>
@@ -7353,10 +7385,10 @@ function AppInner({
                         </div>
 
                         <div className="project-form-group">
-                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Endpoint" : "Host / IP"} *</label>
+                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Endpoint" : newSourceForm.engine === "REST_API" ? "Base URL" : "Host / IP"} *</label>
                           <input
                             type="text"
-                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : newSourceForm.engine === "BIGQUERY" ? "bigquery.googleapis.com" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
+                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : newSourceForm.engine === "BIGQUERY" ? "bigquery.googleapis.com" : newSourceForm.engine === "REST_API" ? "e.g. http://127.0.0.1:9000 or https://dummyjson.com" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
                             value={newSourceForm.server_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
                             required
@@ -7395,7 +7427,94 @@ function AppInner({
                           </div>
                         )}
 
-                        {newSourceForm.engine === "BIGQUERY" ? (
+                        {newSourceForm.engine === "REST_API" ? (
+                          <>
+                            <div className="project-form-group">
+                              <label>API Endpoints (comma-separated tables) *</label>
+                              <input
+                                value={newSourceForm.endpoints}
+                                placeholder="e.g. customers, products, orders, orderitems, payments"
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, endpoints: e.target.value })}
+                                required
+                              />
+                            </div>
+                            <div className="source-form-row">
+                              <div className="project-form-group">
+                                <label>Authentication Mode</label>
+                                <select value={newSourceForm.auth_mode} onChange={(e) => setNewSourceForm({ ...newSourceForm, auth_mode: e.target.value })}>
+                                  <option value="NONE">None / Anonymous (Public)</option>
+                                  <option value="BEARER">Bearer Token</option>
+                                  <option value="API_KEY">API Key (Header)</option>
+                                  <option value="BASIC">Basic Auth (User / Pass)</option>
+                                </select>
+                              </div>
+                              <div className="project-form-group">
+                                <label>JSON Data Path (optional)</label>
+                                <input
+                                  value={newSourceForm.data_path}
+                                  placeholder="e.g. data, results, items"
+                                  onChange={(e) => setNewSourceForm({ ...newSourceForm, data_path: e.target.value })}
+                                />
+                              </div>
+                            </div>
+                            {newSourceForm.auth_mode === "API_KEY" && (
+                              <div className="source-form-row">
+                                <div className="project-form-group">
+                                  <label>API Key Header Name</label>
+                                  <input
+                                    value={newSourceForm.api_key_header}
+                                    placeholder="X-API-Key"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, api_key_header: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group">
+                                  <label>API Key *</label>
+                                  <input
+                                    type="password"
+                                    value={newSourceForm.password}
+                                    placeholder={editingSource ? "•••••••• (unchanged)" : "Enter API Key"}
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                    required={!editingSource}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                            {newSourceForm.auth_mode === "BEARER" && (
+                              <div className="project-form-group">
+                                <label>Bearer Token *</label>
+                                <input
+                                  type="password"
+                                  value={newSourceForm.password}
+                                  placeholder={editingSource ? "•••••••• (unchanged)" : "Paste Bearer Token"}
+                                  onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                  required={!editingSource}
+                                />
+                              </div>
+                            )}
+                            {newSourceForm.auth_mode === "BASIC" && (
+                              <div className="source-form-row">
+                                <div className="project-form-group">
+                                  <label>Username *</label>
+                                  <input
+                                    value={newSourceForm.username}
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
+                                    required
+                                  />
+                                </div>
+                                <div className="project-form-group">
+                                  <label>Password *</label>
+                                  <input
+                                    type="password"
+                                    value={newSourceForm.password}
+                                    placeholder={editingSource ? "•••••••• (unchanged)" : undefined}
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                    required={!editingSource}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        ) : newSourceForm.engine === "BIGQUERY" ? (
                           <>
                             <div className="source-form-row">
                               <div className="project-form-group">
@@ -7549,10 +7668,10 @@ function AppInner({
                         )}
 
                         <div className="project-form-group">
-                          <label>{newSourceForm.engine === "BIGQUERY" ? "GCP Project ID" : "Database Name"} *</label>
+                          <label>{newSourceForm.engine === "BIGQUERY" ? "GCP Project ID" : newSourceForm.engine === "REST_API" ? "API Namespace / Profile" : "Database Name"} *</label>
                           <input
                             type="text"
-                            placeholder={newSourceForm.engine === "BIGQUERY" ? "e.g. my-gcp-analytics-prod" : "e.g. MigrationDemo"}
+                            placeholder={newSourceForm.engine === "BIGQUERY" ? "e.g. my-gcp-analytics-prod" : newSourceForm.engine === "REST_API" ? "e.g. MigrationDemoAPI" : "e.g. MigrationDemo"}
                             value={newSourceForm.database_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, database_name: e.target.value })}
                             required
