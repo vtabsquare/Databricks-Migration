@@ -3051,15 +3051,19 @@ RETURN COALESCE({calc_expr}, CAST(0 AS {returns}));"""
 
     aliases: dict[str, str] = {}
     used_aliases: set[str] = set()
+    keywords = sqlglot.Dialect.get_or_raise('databricks').tokenizer_class.KEYWORDS
     for ref in source_refs:
         ref_l = ref.lower()
         cand = ''.join(part[0] for part in _snake(ref).split('_') if part) or 't'
+        if not cand[0].isalpha() or cand.upper() in keywords:
+            cand = 't_' + cand
         if cand in used_aliases:
-            cand = _snake(ref)[:2]
+            cand2 = _snake(ref)[:2] or 't'
+            if not cand2[0].isalpha() or cand2.upper() in keywords:
+                cand2 = 't_' + cand2
+            cand = cand2
         if cand in used_aliases:
             cand = f"t{len(used_aliases)}"
-        if cand.upper() in sqlglot.Dialect.get_or_raise('databricks').tokenizer_class.KEYWORDS:
-            cand = 't_' + cand
         used_aliases.add(cand)
         aliases[ref_l] = cand
 
