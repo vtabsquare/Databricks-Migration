@@ -919,9 +919,15 @@ class RestApiAdapter(BaseDatabaseAdapter):
         rows = [r for r in target if isinstance(r, dict)]
         return rows, total_hint, has_more
 
-    def _fetch_endpoint_rows(self, endpoint: str, *, max_rows: int | None = None) -> tuple[list[dict[str, Any]], int | None]:
+    @staticmethod
+    def _http_client(timeout: float = 20.0):
         import httpx
 
+        # Force IPv4 (`0.0.0.0`) to prevent `[Errno 101] Network is unreachable` on IPv6-disabled cloud containers (e.g. Render)
+        transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=2)
+        return httpx.Client(transport=transport, timeout=timeout, follow_redirects=True)
+
+    def _fetch_endpoint_rows(self, endpoint: str, *, max_rows: int | None = None) -> tuple[list[dict[str, Any]], int | None]:
         base = self._base_url()
         ep = endpoint.strip().lstrip("/")
         url = f"{base}/{ep}" if ep else base
@@ -931,10 +937,20 @@ class RestApiAdapter(BaseDatabaseAdapter):
         page = 1
         page_size = min(200, max_rows) if max_rows else 200
         seen_first_page: str | None = None
+        pagination_style: str | None = None  # "page" | "skip" | "offset"
+        next_url: str | None = None
 
-        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+        with self._http_client(timeout=20.0) as client:
             while True:
-                resp = client.get(url, headers=headers, params={"page": page, "limit": page_size})
+                if next_url:
+                    resp = client.get(next_url, headers=headers)
+                elif pagination_style == "skip":
+                    resp = client.get(url, headers=headers, params={"skip": len(all_rows), "limit": page_size})
+                elif pagination_style == "offset":
+                    resp = client.get(url, headers=headers, params={"offset": len(all_rows), "limit": page_size})
+                else:
+                    resp = client.get(url, headers=headers, params={"page": page, "limit": page_size})
+
                 if resp.status_code >= 400:
                     raise RuntimeError(f"REST API {url} returned HTTP {resp.status_code}: {resp.text[:200]}")
                 payload = resp.json()
@@ -943,15 +959,53 @@ class RestApiAdapter(BaseDatabaseAdapter):
                     total_hint = t_hint
                 if not rows:
                     break
+
+                if page == 1 and isinstance(payload, dict):
+                    if "skip" in payload:
+                        pagination_style = "skip"
+                    elif "offset" in payload:
+                        pagination_style = "offset"
+
                 sig = json.dumps(rows[0], sort_keys=True, default=str)
                 if page > 1 and sig == seen_first_page:
-                    break
+                    if pagination_style is None:
+                        pagination_style = "skip"
+                        resp2 = client.get(url, headers=headers, params={"skip": len(all_rows), "limit": page_size})
+                        if resp2.status_code < 400:
+                            rows2, _, has_more = self._extract_records(resp2.json())
+                            if rows2 and json.dumps(rows2[0], sort_keys=True, default=str) != seen_first_page:
+                                rows = rows2
+                                sig = json.dumps(rows[0], sort_keys=True, default=str)
+                            else:
+                                pagination_style = "offset"
+                                resp3 = client.get(url, headers=headers, params={"offset": len(all_rows), "limit": page_size})
+                                if resp3.status_code < 400:
+                                    rows3, _, has_more = self._extract_records(resp3.json())
+                                    if rows3 and json.dumps(rows3[0], sort_keys=True, default=str) != seen_first_page:
+                                        rows = rows3
+                                        sig = json.dumps(rows[0], sort_keys=True, default=str)
+                                    else:
+                                        break
+                                else:
+                                    break
+                        else:
+                            break
+                    else:
+                        break
+
                 if page == 1:
                     seen_first_page = sig
                 all_rows.extend(rows)
+
+                next_raw = payload.get("next") if isinstance(payload, dict) else None
+                next_url = str(next_raw) if isinstance(next_raw, str) and next_raw.startswith(("http://", "https://")) else None
+
                 if max_rows and len(all_rows) >= max_rows:
                     all_rows = all_rows[:max_rows]
                     break
+                if total_hint is not None and len(all_rows) < total_hint:
+                    page += 1
+                    continue
                 if not has_more and (len(rows) < page_size or (total_hint is not None and len(all_rows) >= total_hint)):
                     break
                 page += 1
@@ -989,13 +1043,11 @@ class RestApiAdapter(BaseDatabaseAdapter):
         return f"{self.quote_identifier(ns)}.{self.quote_identifier(name)}"
 
     def test_connection(self):
-        import httpx
-
         base = self._base_url()
         endpoints = self._endpoints()
         headers = self._headers()
         probe_url = f"{base}/{endpoints[0]}" if endpoints else base
-        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+        with self._http_client(timeout=15.0) as client:
             resp = client.get(probe_url, headers=headers, params={"page": 1, "limit": 1} if endpoints else None)
             if resp.status_code >= 400:
                 raise RuntimeError(f"REST API returned HTTP {resp.status_code} at {probe_url}")
