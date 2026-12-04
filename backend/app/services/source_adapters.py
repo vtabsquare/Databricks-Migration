@@ -13,8 +13,8 @@ from app.core.config import get_settings
 from app.models.entities import MigrationColumn, MigrationObject, MigrationSource
 
 
-SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY", "HIVE", "REST_API")
-DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443, "HIVE": 10000, "REST_API": 443}
+SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", "BIGQUERY", "HIVE", "REST_API", "AWS_S3")
+DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443, "HIVE": 10000, "REST_API": 443, "AWS_S3": 443}
 DEFAULT_SCHEMAS = {"POSTGRESQL": "public", "SNOWFLAKE": "PUBLIC"}
 
 
@@ -33,6 +33,9 @@ def normalize_engine(value: str | None) -> str:
         "REST": "REST_API",
         "API": "REST_API",
         "HTTP_API": "REST_API",
+        "S3": "AWS_S3",
+        "AMAZON_S3": "AWS_S3",
+        "AWS": "AWS_S3",
     }
     engine = aliases.get(str(value or "SQLSERVER").strip().upper(), str(value or "SQLSERVER").strip().upper())
     if engine not in SUPPORTED_ENGINES:
@@ -968,6 +971,7 @@ class RestApiAdapter(BaseDatabaseAdapter):
 
                 sig = json.dumps(rows[0], sort_keys=True, default=str)
                 if page > 1 and sig == seen_first_page:
+                    # API ignored `page=2`; try `skip` then `offset` before giving up
                     if pagination_style is None:
                         pagination_style = "skip"
                         resp2 = client.get(url, headers=headers, params={"skip": len(all_rows), "limit": page_size})
@@ -1146,6 +1150,301 @@ class RestApiAdapter(BaseDatabaseAdapter):
         return _canonical_snapshot(ns, objects, columns, constraints, self.engine)
 
 
+class AwsS3Adapter(BaseDatabaseAdapter):
+    engine = "AWS_S3"
+
+    def _bucket(self) -> str:
+        b = (self.source.database_name or "").strip().removeprefix("s3://").split("/")[0]
+        if not b:
+            raise ValueError("S3 Bucket Name is required")
+        return b
+
+    def _prefix(self) -> str:
+        return (self.source.schema_name or "").strip().lstrip("/")
+
+    def _client(self):
+        if getattr(self, "_cached_s3_client", None) is not None:
+            return self._cached_s3_client
+        import boto3
+        from botocore import UNSIGNED
+        from botocore.config import Config
+
+        cfg = get_settings()
+        srv = (self.source.server_name or cfg.aws_region or "us-east-1").strip()
+        access_key = (self.source.username or cfg.aws_access_key_id or "").strip()
+        secret_key = (decrypt_password(self.source.credential_ciphertext) or cfg.aws_secret_access_key or "").strip()
+
+        kwargs: dict[str, Any] = {}
+        if srv.startswith(("http://", "https://")):
+            kwargs["endpoint_url"] = srv
+            kwargs["region_name"] = str(self.options.get("location") or cfg.aws_region or "us-east-1")
+        else:
+            kwargs["region_name"] = srv or cfg.aws_region or "us-east-1"
+
+        config_kwargs: dict[str, Any] = {
+            "retries": {"max_attempts": 5, "mode": "standard"},
+            "connect_timeout": 15,
+            "read_timeout": 30,
+        }
+        if access_key and secret_key:
+            kwargs["aws_access_key_id"] = access_key
+            kwargs["aws_secret_access_key"] = secret_key
+        elif not access_key and not secret_key and srv.startswith(("http://", "https://")):
+            # Allow public/anonymous S3 buckets if no keys provided
+            config_kwargs["signature_version"] = UNSIGNED
+        kwargs["config"] = Config(**config_kwargs)
+        self._cached_s3_client = boto3.client("s3", **kwargs)
+        return self._cached_s3_client
+
+    def _retry_s3(self, fn):
+        import time
+        from botocore.exceptions import BotoCoreError
+
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                return fn()
+            except BotoCoreError as exc:
+                last_exc = exc
+                if "SSL" not in str(exc) and "EOF" not in str(exc) and "Connection" not in str(exc):
+                    raise
+                self._cached_s3_client = None
+                time.sleep(0.5 * (attempt + 1))
+        raise last_exc  # type: ignore[misc]
+
+    def _list_data_objects(self) -> list[dict[str, str]]:
+        if getattr(self, "_cached_objects", None) is not None:
+            return self._cached_objects
+
+        def _fetch() -> list[dict[str, str]]:
+            client = self._client()
+            bucket = self._bucket()
+            prefix = self._prefix()
+            paginator = client.get_paginator("list_objects_v2")
+            found: list[dict[str, str]] = []
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    key = str(obj.get("Key") or "")
+                    low = key.lower()
+                    if key.endswith("/") or not low.endswith((".csv", ".json", ".jsonl", ".ndjson", ".parquet")):
+                        continue
+                    fname = key.rsplit("/", 1)[-1]
+                    tbl_name = fname.rsplit(".", 1)[0]
+                    ext = low.rsplit(".", 1)[-1]
+                    found.append({"key": key, "table": tbl_name, "ext": ext})
+            return found
+
+        self._cached_objects = self._retry_s3(_fetch)
+        return self._cached_objects
+
+    def _read_object_rows(self, s3_key: str, ext: str, *, max_rows: int | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+        import csv
+        import io
+
+        def _get_body() -> bytes:
+            client = self._client()
+            bucket = self._bucket()
+            return client.get_object(Bucket=bucket, Key=s3_key)["Body"].read()
+
+        body = self._retry_s3(_get_body)
+
+        if ext == "parquet":
+            import pyarrow.parquet as pq
+
+            table = pq.read_table(io.BytesIO(body))
+            if max_rows:
+                table = table.slice(0, max_rows)
+            rows = table.to_pylist()
+            cols = [f.name for f in table.schema]
+            return rows, cols
+
+        text = body.decode("utf-8", errors="replace")
+        if ext == "csv":
+            reader = csv.DictReader(io.StringIO(text))
+            cols = list(reader.fieldnames or [])
+            rows = []
+            for row in reader:
+                rows.append(dict(row))
+                if max_rows and len(rows) >= max_rows:
+                    break
+            return rows, cols
+
+        # json / jsonl / ndjson
+        if ext in {"jsonl", "ndjson"}:
+            rows = []
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    rows.append(obj)
+                if max_rows and len(rows) >= max_rows:
+                    break
+        else:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                rows = [r for r in parsed if isinstance(r, dict)]
+            elif isinstance(parsed, dict):
+                list_vals = [v for v in parsed.values() if isinstance(v, list)]
+                rows = [r for r in list_vals[0] if isinstance(r, dict)] if list_vals else [parsed]
+            else:
+                rows = []
+            if max_rows:
+                rows = rows[:max_rows]
+        cols = list(rows[0].keys()) if rows else []
+        return rows, cols
+
+    @staticmethod
+    def _infer_value_type(val: Any) -> str:
+        if isinstance(val, bool):
+            return "boolean"
+        if isinstance(val, int):
+            return "bigint"
+        if isinstance(val, float):
+            return "double"
+        if isinstance(val, str):
+            s = val.strip()
+            if s.lower() in {"true", "false"}:
+                return "boolean"
+            try:
+                int(s)
+                return "bigint"
+            except ValueError:
+                pass
+            try:
+                float(s)
+                return "double"
+            except ValueError:
+                pass
+        return "string"
+
+    def quote_identifier(self, value):
+        return "`" + str(value).replace("`", "") + "`"
+
+    def qualified(self, schema, name):
+        ns = schema or self._bucket()
+        return f"{self.quote_identifier(ns)}.{self.quote_identifier(name)}"
+
+    def test_connection(self):
+        client = self._client()
+        bucket = self._bucket()
+        prefix = self._prefix()
+        resp = client.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=5)
+        count = resp.get("KeyCount", 0)
+        return {
+            "ok": True,
+            "engine": self.engine,
+            "database": bucket,
+            "prefix": prefix,
+            "sample_objects": count,
+            "user": self.source.username or "iam-or-public",
+            "product_version": "Amazon S3 (Free Tier Compatible)",
+        }
+
+    def _find_table_objects(self, table_name: str) -> list[dict[str, str]]:
+        matches = [o for o in self._list_data_objects() if o["table"].lower() == table_name.lower()]
+        if not matches:
+            raise ValueError(f"No CSV/JSON/Parquet object found in S3 bucket '{self._bucket()}' for '{table_name}'")
+        return matches
+
+    def count_rows(self, table: MigrationObject) -> int:
+        total = 0
+        for obj in self._find_table_objects(table.object_name):
+            rows, _ = self._read_object_rows(obj["key"], obj["ext"])
+            total += len(rows)
+        return total
+
+    @contextmanager
+    def open_table_cursor(self, table, columns, *, batch_size, offset=0, max_rows=None):
+        all_rows: list[dict[str, Any]] = []
+        cols: list[str] = []
+        for obj in self._find_table_objects(table.object_name):
+            rows, c = self._read_object_rows(obj["key"], obj["ext"])
+            if not cols:
+                cols = c
+            all_rows.extend(rows)
+        if offset:
+            all_rows = all_rows[offset:]
+        if max_rows:
+            all_rows = all_rows[:max_rows]
+        col_names = [c.column_name for c in columns] if columns else cols
+        tuples = [tuple(json.dumps(r.get(col), default=str) if isinstance(r.get(col), (dict, list)) else r.get(col) for col in col_names) for r in all_rows]
+        yield _RestApiCursor(tuples, col_names)
+
+    @contextmanager
+    def open_delta_cursor(self, table, columns, watermark_col, watermark_val, *, batch_size, max_rows=None):
+        all_rows: list[dict[str, Any]] = []
+        cols: list[str] = []
+        for obj in self._find_table_objects(table.object_name):
+            rows, c = self._read_object_rows(obj["key"], obj["ext"])
+            if not cols:
+                cols = c
+            all_rows.extend(rows)
+        if watermark_val is not None and str(watermark_val).strip():
+            all_rows = [r for r in all_rows if str(r.get(watermark_col) or "") > str(watermark_val)]
+        all_rows.sort(key=lambda r: str(r.get(watermark_col) or ""))
+        if max_rows:
+            all_rows = all_rows[:max_rows]
+        col_names = [c.column_name for c in columns] if columns else cols
+        tuples = [tuple(json.dumps(r.get(col), default=str) if isinstance(r.get(col), (dict, list)) else r.get(col) for col in col_names) for r in all_rows]
+        yield _RestApiCursor(tuples, col_names)
+
+    def discover_catalog(self):
+        bucket = self._bucket()
+        items = self._list_data_objects()
+        if not items:
+            raise ValueError(f"No CSV, JSON, or Parquet files found in s3://{bucket}/{self._prefix()}")
+        seen_tables: dict[str, dict[str, str]] = {}
+        for item in items:
+            seen_tables.setdefault(item["table"], item)
+        objects: list[dict[str, Any]] = []
+        columns: list[dict[str, Any]] = []
+        constraints: list[dict[str, Any]] = []
+        for tbl_name, item in seen_tables.items():
+            sample_rows, col_names = self._read_object_rows(item["key"], item["ext"], max_rows=50)
+            objects.append({"schema_name": bucket, "object_name": tbl_name, "object_type": "TABLE"})
+            col_types: dict[str, str] = {c: "string" for c in col_names}
+            for row in sample_rows:
+                for c in col_names:
+                    v = row.get(c)
+                    if v is not None and str(v).strip() != "":
+                        inferred = self._infer_value_type(v)
+                        if col_types[c] == "string" and inferred != "string":
+                            col_types[c] = inferred
+                        elif col_types[c] == "bigint" and inferred == "double":
+                            col_types[c] = "double"
+            for idx, c in enumerate(col_names, start=1):
+                columns.append({
+                    "schema_name": bucket,
+                    "object_name": tbl_name,
+                    "column_name": c,
+                    "ordinal": idx,
+                    "data_type": col_types[c],
+                    "max_length": None,
+                    "precision": None,
+                    "scale": None,
+                    "is_nullable": "YES",
+                    "column_default": None,
+                    "is_identity": "NO",
+                })
+            singular = tbl_name.lower().rstrip("s")
+            pk_col = next(
+                (c for c in col_names if c.lower() in {"id", f"{tbl_name.lower()}_id", f"{tbl_name.lower()}id", f"{singular}_id", f"{singular}id"}),
+                None,
+            )
+            if pk_col:
+                constraints.append({
+                    "schema_name": bucket,
+                    "object_name": tbl_name,
+                    "constraint_name": f"PK_{tbl_name}",
+                    "constraint_type": "PRIMARY KEY",
+                    "column_name": pk_col,
+                    "ordinal": 1,
+                })
+        return _canonical_snapshot(bucket, objects, columns, constraints, self.engine)
+
+
 def _canonical_snapshot(database: str, objects: list[dict], columns: list[dict], constraints: list[dict], engine: str) -> dict[str, Any]:
     by_object: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for column in columns:
@@ -1193,5 +1492,6 @@ def adapter_for_source(source: MigrationSource) -> BaseDatabaseAdapter:
         "BIGQUERY": BigQueryAdapter,
         "HIVE": HiveAdapter,
         "REST_API": RestApiAdapter,
+        "AWS_S3": AwsS3Adapter,
     }[normalize_engine(source.engine)]
     return adapter(source)

@@ -94,7 +94,7 @@ type Source = {
   profile_name: string;
   server_name: string;
   database_name: string;
-  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY" | "HIVE" | "REST_API";
+  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE" | "BIGQUERY" | "HIVE" | "REST_API" | "AWS_S3";
   port?: number;
   schema_name?: string;
   username?: string;
@@ -110,6 +110,7 @@ const SOURCE_ENGINES = {
   BIGQUERY: { label: "GCP BigQuery", port: 443, schema: "", color: "#4285F4" },
   HIVE: { label: "Apache Hive", port: 10000, schema: "", color: "#f59e0b" },
   REST_API: { label: "REST API", port: 443, schema: "", color: "#10b981" },
+  AWS_S3: { label: "Amazon S3", port: 443, schema: "", color: "#f97316" },
 } as const;
 type Inv = {
   id: string;
@@ -1029,8 +1030,9 @@ function buildMasterMedallionTemplate(inv?: any[], src?: any[], selectedIds?: st
   const selectedTableNames = selected.map((x) => x.name);
 
   const isRestApi = engineKey === "REST_API";
-  const noun = isRestApi ? "source" : engineKey === "BIGQUERY" ? "project" : "database";
-  const itemNoun = isRestApi ? "API endpoints" : "source tables";
+  const isS3 = engineKey === "AWS_S3";
+  const noun = isRestApi ? "source" : isS3 ? "bucket" : engineKey === "BIGQUERY" ? "project" : "database";
+  const itemNoun = isRestApi ? "API endpoints" : isS3 ? "S3 datasets" : "source tables";
 
   const bronzeDesc = isSelective
     ? `Bronze: Ingest selected ${itemNoun} (${selectedTableNames.join(", ")}) into Delta Lake with 100% schema fidelity and raw auditing.`
@@ -6917,8 +6919,8 @@ function AppInner({
                               <span className="project-id-mono">{s.profile_name}</span>
                             </td>
                             <td>
-                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" || s.engine === "REST_API" ? (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "REST_API" ? "rgba(16, 185, 129, 0.12)" : s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "REST_API" ? "#059669" : s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "REST_API" ? "1px solid rgba(16, 185, 129, 0.35)" : s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
+                              {s.engine === "SNOWFLAKE" || s.engine === "BIGQUERY" || s.engine === "REST_API" || s.engine === "AWS_S3" ? (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: s.engine === "AWS_S3" ? "rgba(249, 115, 22, 0.12)" : s.engine === "REST_API" ? "rgba(16, 185, 129, 0.12)" : s.engine === "BIGQUERY" ? "rgba(66, 133, 244, 0.12)" : "rgba(41, 181, 232, 0.12)", color: s.engine === "AWS_S3" ? "#ea580c" : s.engine === "REST_API" ? "#059669" : s.engine === "BIGQUERY" ? "#2563eb" : "#0284c7", border: s.engine === "AWS_S3" ? "1px solid rgba(249, 115, 22, 0.35)" : s.engine === "REST_API" ? "1px solid rgba(16, 185, 129, 0.35)" : s.engine === "BIGQUERY" ? "1px solid rgba(66, 133, 244, 0.35)" : "1px solid rgba(41, 181, 232, 0.3)" }}>
                                   <Cloud size={12} /> {s.engine === "REST_API" ? "Direct API" : "Direct Cloud"}
                                 </span>
                               ) : (
@@ -6947,7 +6949,7 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && s.engine !== "REST_API" && (
+                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && s.engine !== "REST_API" && s.engine !== "AWS_S3" && (
                                   <div
                                     data-tour="connector-agent-wrapper"
                                     style={{ display: "inline-flex" }}
@@ -7299,15 +7301,15 @@ function AppInner({
                                     ...newSourceForm, engine,
                                     port: engine === "REST_API" ? 9000 : item.port,
                                     schema_name: item.schema,
-                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : engine === "REST_API" ? "RestAPI1" : `${item.label}1`,
-                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : engine === "REST_API" ? "http://127.0.0.1:9000" : (newSourceForm.server_name === "bigquery.googleapis.com" || newSourceForm.server_name === "http://127.0.0.1:9000" ? "localhost" : newSourceForm.server_name),
+                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : engine === "REST_API" ? "RestAPI1" : engine === "AWS_S3" ? "AmazonS3_1" : `${item.label}1`,
+                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : engine === "REST_API" ? "http://127.0.0.1:9000" : engine === "AWS_S3" ? "us-east-1" : (["bigquery.googleapis.com", "http://127.0.0.1:9000", "us-east-1"].includes(newSourceForm.server_name) ? "localhost" : newSourceForm.server_name),
                                     database_name: engine === "REST_API" ? (newSourceForm.database_name || "MigrationDemoAPI") : newSourceForm.database_name,
                                     endpoints: engine === "REST_API" ? (newSourceForm.endpoints || "customers, products, orders, orderitems, payments") : newSourceForm.endpoints,
                                     username: engine === "HIVE" ? (newSourceForm.username || "hive") : newSourceForm.username,
                                     auth_mode: engine === "SQLSERVER" ? "WINDOWS" : (engine === "HIVE" || engine === "REST_API") ? "NONE" : "PASSWORD",
                                   })}>
                                   <div className="source-engine-icon-wrap">
-                                    {engine === "SNOWFLAKE" || engine === "BIGQUERY" || engine === "REST_API" ? <Cloud size={18} /> : <Database size={18} />}
+                                    {engine === "SNOWFLAKE" || engine === "BIGQUERY" || engine === "REST_API" || engine === "AWS_S3" ? <Cloud size={18} /> : <Database size={18} />}
                                   </div>
                                   <b>{item.label}</b>
                                   <span>Port {item.port}</span>
@@ -7315,24 +7317,30 @@ function AppInner({
                               );
                             })}
                           </div>
-                          {(newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY" || newSourceForm.engine === "REST_API") && (
+                          {(newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY" || newSourceForm.engine === "REST_API" || newSourceForm.engine === "AWS_S3") && (
                             <div
                               role="status"
                               style={{
                                 marginTop: 12,
                                 padding: "12px 14px",
                                 borderRadius: 10,
-                                background: newSourceForm.engine === "REST_API"
+                                background: newSourceForm.engine === "AWS_S3"
+                                  ? "linear-gradient(135deg, rgba(249, 115, 22, 0.14), rgba(245, 158, 11, 0.10))"
+                                  : newSourceForm.engine === "REST_API"
                                   ? "linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(6, 182, 212, 0.10))"
                                   : newSourceForm.engine === "BIGQUERY"
                                   ? "linear-gradient(135deg, rgba(66, 133, 244, 0.14), rgba(52, 168, 83, 0.10))"
                                   : "linear-gradient(135deg, rgba(41, 181, 232, 0.14), rgba(37, 99, 235, 0.10))",
-                                border: newSourceForm.engine === "REST_API"
+                                border: newSourceForm.engine === "AWS_S3"
+                                  ? "1px solid rgba(249, 115, 22, 0.55)"
+                                  : newSourceForm.engine === "REST_API"
                                   ? "1px solid rgba(16, 185, 129, 0.55)"
                                   : newSourceForm.engine === "BIGQUERY"
                                   ? "1px solid rgba(66, 133, 244, 0.55)"
                                   : "1px solid rgba(41, 181, 232, 0.55)",
-                                boxShadow: newSourceForm.engine === "REST_API"
+                                boxShadow: newSourceForm.engine === "AWS_S3"
+                                  ? "0 0 18px rgba(249, 115, 22, 0.2)"
+                                  : newSourceForm.engine === "REST_API"
                                   ? "0 0 18px rgba(16, 185, 129, 0.2)"
                                   : newSourceForm.engine === "BIGQUERY"
                                   ? "0 0 18px rgba(66, 133, 244, 0.22)"
@@ -7347,7 +7355,7 @@ function AppInner({
                                   width: 30,
                                   height: 30,
                                   borderRadius: 8,
-                                  background: newSourceForm.engine === "REST_API" ? "#059669" : newSourceForm.engine === "BIGQUERY" ? "#2563eb" : "#0284c7",
+                                  background: newSourceForm.engine === "AWS_S3" ? "#ea580c" : newSourceForm.engine === "REST_API" ? "#059669" : newSourceForm.engine === "BIGQUERY" ? "#2563eb" : "#0284c7",
                                   color: "#ffffff",
                                   display: "flex",
                                   alignItems: "center",
@@ -7359,11 +7367,13 @@ function AppInner({
                                 <Cloud size={16} />
                               </div>
                               <div style={{ fontSize: 12, lineHeight: 1.45, color: "#0c4a6e" }}>
-                                <div style={{ fontWeight: 700, fontSize: 12.5, color: newSourceForm.engine === "REST_API" ? "#047857" : "#0369a1", marginBottom: 2 }}>
+                                <div style={{ fontWeight: 700, fontSize: 12.5, color: newSourceForm.engine === "AWS_S3" ? "#c2410c" : newSourceForm.engine === "REST_API" ? "#047857" : "#0369a1", marginBottom: 2 }}>
                                   Direct Cloud / HTTP Connection — No Local Connector Needed
                                 </div>
                                 <div>
-                                  {newSourceForm.engine === "REST_API"
+                                  {newSourceForm.engine === "AWS_S3"
+                                    ? <>Amazon S3 connects directly over encrypted HTTPS (Port 443) and supports CSV, JSON, and Parquet files on the AWS Free Tier. You do <b>not</b> need the Local Connector Agent.</>
+                                    : newSourceForm.engine === "REST_API"
                                     ? <>REST API connects directly over HTTP/HTTPS and auto-infers table schemas from JSON endpoints. You do <b>not</b> need the Local Connector Agent.</>
                                     : newSourceForm.engine === "BIGQUERY"
                                     ? <>Google BigQuery connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>
@@ -7385,10 +7395,10 @@ function AppInner({
                         </div>
 
                         <div className="project-form-group">
-                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Endpoint" : newSourceForm.engine === "REST_API" ? "Base URL" : "Host / IP"} *</label>
+                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Endpoint" : newSourceForm.engine === "REST_API" ? "Base URL" : newSourceForm.engine === "AWS_S3" ? "AWS Region / Endpoint" : "Host / IP"} *</label>
                           <input
                             type="text"
-                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : newSourceForm.engine === "BIGQUERY" ? "bigquery.googleapis.com" : newSourceForm.engine === "REST_API" ? "e.g. http://127.0.0.1:9000 or https://dummyjson.com" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
+                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : newSourceForm.engine === "BIGQUERY" ? "bigquery.googleapis.com" : newSourceForm.engine === "REST_API" ? "e.g. http://127.0.0.1:9000 or https://dummyjson.com" : newSourceForm.engine === "AWS_S3" ? "e.g. us-east-1 or ap-south-1" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
                             value={newSourceForm.server_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
                             required
@@ -7401,11 +7411,11 @@ function AppInner({
                             <input type="number" min="1" max="65535" value={newSourceForm.port}
                               onChange={(e) => setNewSourceForm({ ...newSourceForm, port: Number(e.target.value) })} required />
                           </div>
-                          {(newSourceForm.engine === "POSTGRESQL" || newSourceForm.engine === "ORACLE" || newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY") && (
+                          {(newSourceForm.engine === "POSTGRESQL" || newSourceForm.engine === "ORACLE" || newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY" || newSourceForm.engine === "AWS_S3") && (
                             <div className="project-form-group">
-                              <label>{newSourceForm.engine === "ORACLE" ? "Schema / Owner" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Dataset ID" : "Target Schema"} *</label>
-                              <input value={newSourceForm.schema_name} placeholder={newSourceForm.engine === "POSTGRESQL" ? "public" : newSourceForm.engine === "SNOWFLAKE" ? "PUBLIC" : newSourceForm.engine === "BIGQUERY" ? "e.g. retail_analytics" : "HR"}
-                                onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })} required />
+                              <label>{newSourceForm.engine === "ORACLE" ? "Schema / Owner" : newSourceForm.engine === "BIGQUERY" ? "BigQuery Dataset ID" : newSourceForm.engine === "AWS_S3" ? "S3 Prefix / Folder (optional)" : "Target Schema"} {newSourceForm.engine === "AWS_S3" ? "" : "*"}</label>
+                              <input value={newSourceForm.schema_name} placeholder={newSourceForm.engine === "POSTGRESQL" ? "public" : newSourceForm.engine === "SNOWFLAKE" ? "PUBLIC" : newSourceForm.engine === "BIGQUERY" ? "e.g. retail_analytics" : newSourceForm.engine === "AWS_S3" ? "e.g. retail/ (optional)" : "HR"}
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })} required={newSourceForm.engine !== "AWS_S3"} />
                             </div>
                           )}
                         </div>
@@ -7591,21 +7601,21 @@ function AppInner({
                         ) : (
                           <div className="source-form-row">
                             <div className="project-form-group">
-                              <label>Username {(newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS") || newSourceForm.engine === "HIVE" ? "(optional)" : "*"}</label>
+                              <label>{newSourceForm.engine === "AWS_S3" ? "AWS Access Key ID" : "Username"} {(newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS") || newSourceForm.engine === "HIVE" || newSourceForm.engine === "AWS_S3" ? "(optional)" : "*"}</label>
                               <input value={newSourceForm.username} autoComplete="username"
-                                placeholder={newSourceForm.engine === "HIVE" ? "e.g. hive" : undefined}
+                                placeholder={newSourceForm.engine === "HIVE" ? "e.g. hive" : newSourceForm.engine === "AWS_S3" ? "e.g. AKIA... (optional for public/IAM)" : undefined}
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
-                                required={newSourceForm.engine !== "HIVE" && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")} />
+                                required={newSourceForm.engine !== "HIVE" && newSourceForm.engine !== "AWS_S3" && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")} />
                             </div>
                             <div className="project-form-group">
-                              <label>Password {editingSource ? "(leave blank to keep existing password)" : ((newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS") || newSourceForm.engine === "HIVE" ? "(optional)" : "*")}</label>
+                              <label>{newSourceForm.engine === "AWS_S3" ? "AWS Secret Access Key" : "Password"} {editingSource ? "(leave blank to keep existing)" : ((newSourceForm.engine === "SQLSERVER" && newSourceForm.auth_mode === "WINDOWS") || newSourceForm.engine === "HIVE" || newSourceForm.engine === "AWS_S3" ? "(optional)" : "*")}</label>
                               <input
                                 type="password"
                                 value={newSourceForm.password}
                                 autoComplete="new-password"
-                                placeholder={editingSource ? "•••••••• (unchanged)" : newSourceForm.engine === "HIVE" ? "Leave blank for NONE / NOSASL" : undefined}
+                                placeholder={editingSource ? "•••••••• (unchanged)" : newSourceForm.engine === "HIVE" ? "Leave blank for NONE / NOSASL" : newSourceForm.engine === "AWS_S3" ? "AWS Secret Key (optional for public)" : undefined}
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
-                                required={!editingSource && newSourceForm.engine !== "HIVE" && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")}
+                                required={!editingSource && newSourceForm.engine !== "HIVE" && newSourceForm.engine !== "AWS_S3" && (newSourceForm.engine !== "SQLSERVER" || newSourceForm.auth_mode !== "WINDOWS")}
                               />
                             </div>
                           </div>
@@ -7668,10 +7678,10 @@ function AppInner({
                         )}
 
                         <div className="project-form-group">
-                          <label>{newSourceForm.engine === "BIGQUERY" ? "GCP Project ID" : newSourceForm.engine === "REST_API" ? "API Namespace / Profile" : "Database Name"} *</label>
+                          <label>{newSourceForm.engine === "BIGQUERY" ? "GCP Project ID" : newSourceForm.engine === "REST_API" ? "API Namespace / Profile" : newSourceForm.engine === "AWS_S3" ? "S3 Bucket Name" : "Database Name"} *</label>
                           <input
                             type="text"
-                            placeholder={newSourceForm.engine === "BIGQUERY" ? "e.g. my-gcp-analytics-prod" : newSourceForm.engine === "REST_API" ? "e.g. MigrationDemoAPI" : "e.g. MigrationDemo"}
+                            placeholder={newSourceForm.engine === "BIGQUERY" ? "e.g. my-gcp-analytics-prod" : newSourceForm.engine === "REST_API" ? "e.g. MigrationDemoAPI" : newSourceForm.engine === "AWS_S3" ? "e.g. my-migration-demo-bucket" : "e.g. MigrationDemo"}
                             value={newSourceForm.database_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, database_name: e.target.value })}
                             required

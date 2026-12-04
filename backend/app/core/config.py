@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     hive_auth: str = "NONE"
     hive_username: str | None = None
     hive_password: str | None = None
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    aws_region: str = "us-east-1"
 
     databricks_host: str | None = None
     databricks_http_path: str | None = None
