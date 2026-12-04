@@ -396,8 +396,18 @@ def _normalize_date(column: Any, plan: TransportPlan, value: Any, row_index: int
     if isinstance(value, date):
         return value
     if isinstance(value, str):
+        raw = value.strip()
         try:
-            return date.fromisoformat(value.strip())
+            return date.fromisoformat(raw)
+        except ValueError:
+            pass
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(raw, fmt).date()
+            except ValueError:
+                pass
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
         except ValueError:
             pass
     raise _transport_error(column, plan, value, "Date value could not be normalized", "DATE_RUNTIME_INVALID", row_index)
