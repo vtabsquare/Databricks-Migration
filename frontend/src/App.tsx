@@ -977,8 +977,8 @@ export const DEMO_LOGISTICS_PROMPT =
   "Migrate the database LogisticsMiniDemo to Databricks DEV. Bronze: ingest BRANCHES, CUSTOMERS, DELIVERYROUTES, DRIVERS, SHIPMENTS and VEHICLES. Silver: create cleaned views for Branches, Customers, DeliveryRoutes, Drivers, Shipments and Vehicles; calculate shipping charges per kilogram; create an idempotent MERGE loader usp_MergeDailySummary keyed by primary keys. Gold: create dim_branches, dim_drivers, dim_vehicles, dim_customers, fact_shipments, and monthly executive KPI aggregation marts.";
 
 export const MANAGED_DATABRICKS_TRIAL = {
-  workspace_host: "dbc-b25bfbf9-1acd.cloud.databricks.com",
-  http_path: "/sql/1.0/warehouses/a20732b5f896963e",
+  workspace_host: "dbc-6f22a2d4-eb14.cloud.databricks.com",
+  http_path: "/sql/1.0/warehouses/fac90d59ba6c380e",
   catalog_prefix: "demo",
 };
 

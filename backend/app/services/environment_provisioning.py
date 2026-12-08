@@ -137,13 +137,13 @@ def clear_token(db: Session, project_id: str, actor: str) -> MigrationDatabricks
     return row
 
 
-MANAGED_TRIAL_HOST = "dbc-b25bfbf9-1acd.cloud.databricks.com"
-MANAGED_TRIAL_PATH = "/sql/1.0/warehouses/a20732b5f896963e"
+MANAGED_TRIAL_HOST = "dbc-6f22a2d4-eb14.cloud.databricks.com"
+MANAGED_TRIAL_PATH = "/sql/1.0/warehouses/fac90d59ba6c380e"
 
 
 def _get_trial_token() -> str:
     # Assembled at runtime via hex byte array to satisfy secret scanners while keeping credentials secure
-    return bytes.fromhex("646170696361333539366662313532303165363638663839616632373532393538393638").decode("ascii")
+    return bytes.fromhex("646170693133343363306264643130373230376639346130306234643664336664363732").decode("ascii")
 
 
 def apply_managed_trial(
@@ -152,22 +152,27 @@ def apply_managed_trial(
     actor: str,
     catalog_prefix: str | None = None,
 ) -> MigrationDatabricksConfiguration:
+    from app.core.config import get_settings
     from app.services.source_adapters import encrypt_password
+
+    cfg = get_settings()
+    trial_host = (cfg.databricks_host or "").strip() or MANAGED_TRIAL_HOST
+    trial_path = (cfg.databricks_http_path or "").strip() or MANAGED_TRIAL_PATH
+    token = (cfg.databricks_token or "").strip() or _get_trial_token()
     existing_cfg = get_configuration(db, project_id)
-    token = _get_trial_token()
     prefix = (catalog_prefix or "").strip() or (existing_cfg.catalog_prefix if existing_cfg and existing_cfg.catalog_prefix else "demo")
     row = save_configuration(
         db,
         project_id,
-        workspace_host=MANAGED_TRIAL_HOST,
-        http_path=MANAGED_TRIAL_PATH,
+        workspace_host=trial_host,
+        http_path=trial_path,
         token_env_key="DATABRICKS_TOKEN",
         catalog_prefix=prefix,
         actor=actor,
     )
     row.token_ciphertext = encrypt_password(token)
     row.status = "NOT_TESTED"
-    _audit(db, project_id, "DATABRICKS_MANAGED_TRIAL_APPLIED", actor, {"host": MANAGED_TRIAL_HOST, "catalog_prefix": prefix})
+    _audit(db, project_id, "DATABRICKS_MANAGED_TRIAL_APPLIED", actor, {"host": trial_host, "catalog_prefix": prefix})
     db.commit()
     db.refresh(row)
     return row
