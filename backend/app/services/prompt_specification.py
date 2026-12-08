@@ -3874,9 +3874,19 @@ WHERE i.{i_stock} <= 25;"""
         return f"CREATE OR REPLACE VIEW {_fqn(catalog, 'gold', request['name'])} AS\nSELECT product_id, SUM(quantity) AS units_sold, SUM(sales_amount) AS total_sales\nFROM {fact_rel}\nGROUP BY product_id;", "VIEW"
 
     if "kpi" in lowered or "executive" in lowered:
-        fact_name = _resolve_sales_fact_name(table_map, snapshot, planned_targets=planned_targets)
-        fact_rel = _resolve_sales_fact_relation(catalog, snapshot, table_map, clean_views, planned_targets=planned_targets)
-        fact_tbl = next((tbl for k, tbl in table_map.items() if k.replace("_", "") == fact_name.replace("_", "")), None)
+        low_targets = {t.lower() for t in (planned_targets or set())}
+        has_sales_fact = (
+            "fact_sales" in low_targets
+            or "fact_orders" in low_targets
+            or any(k in table_map for k in ("sales", "sales_details", "salesdetails", "orders", "orderitems", "order_items"))
+        )
+        if has_sales_fact:
+            fact_name = _resolve_sales_fact_name(table_map, snapshot, planned_targets=planned_targets)
+            fact_rel = _resolve_sales_fact_relation(catalog, snapshot, table_map, clean_views, planned_targets=planned_targets)
+            fact_tbl = next((tbl for k, tbl in table_map.items() if k.replace("_", "") == fact_name.replace("_", "")), None)
+        else:
+            fact_tbl = next(iter(table_map.values()), None)
+            fact_rel = _resolve_relation(catalog, fact_tbl["name"], clean_views, table_map) if fact_tbl else _resolve_sales_fact_relation(catalog, snapshot, table_map, clean_views, planned_targets=planned_targets)
 
         date_col = None
         date_expr = None
