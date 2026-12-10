@@ -70,6 +70,7 @@ import {
 } from "lucide-react";
 
 import SourceConnectorControl from "./SourceConnectorControl";
+import SourcePreflightAgent, { type PreflightGate } from "./SourcePreflightAgent";
 import LandingPage from "./LandingPage";
 import WorkspacePhaseStepper from "./WorkspacePhaseStepper";
 import { ApiStatusPanel } from "./ApiStatusPanel";
@@ -112,6 +113,209 @@ const SOURCE_ENGINES = {
   REST_API: { label: "REST API", port: 443, schema: "", color: "#10b981" },
   AWS_S3: { label: "Amazon S3", port: 443, schema: "", color: "#f97316" },
 } as const;
+
+type SourcePrerequisiteSpec = {
+  summary: string;
+  connectionMode: string;
+  requiredApps: string[];
+  dataRequirements: string[];
+  permissions: string[];
+  checklist: string[];
+  quickTip?: string;
+};
+
+const SOURCE_PREREQUISITES: Record<keyof typeof SOURCE_ENGINES, SourcePrerequisiteSpec> = {
+  SQLSERVER: {
+    summary: "SQL Server — Port 1433",
+    connectionMode: "Direct TCP or Local Connector Agent",
+    requiredApps: [
+      "SQL Server instance running with TCP/IP enabled (Port 1433).",
+      "Local Connector Agent required if database is on localhost/private network and app is hosted on cloud (Render).",
+    ],
+    dataRequirements: ["Target database exists and contains tables/views to migrate."],
+    permissions: ["SQL Login or Windows Auth user with db_datareader / VIEW DEFINITION access."],
+    checklist: [
+      "SQL Server service is running and TCP/IP port 1433 is reachable",
+      "Target Database Name exists and contains tables",
+      "Credentials (or Windows Auth + Local Connector) are ready",
+    ],
+  },
+  POSTGRESQL: {
+    summary: "PostgreSQL — Port 5432",
+    connectionMode: "Direct TCP or Local Connector Agent",
+    requiredApps: [
+      "PostgreSQL server running (default Port 5432).",
+      "Local Connector Agent required if PostgreSQL is on localhost/private VPC when using hosted app.",
+    ],
+    dataRequirements: ["Target Database and Schema (default: public) exist with tables."],
+    permissions: ["Role with CONNECT on database, USAGE on schema, and SELECT on tables."],
+    checklist: [
+      "PostgreSQL server is running and accepts connections on port 5432",
+      "Database Name and Target Schema (e.g. public) exist",
+      "Username & Password have SELECT + metadata read access",
+    ],
+  },
+  MYSQL: {
+    summary: "MySQL — Port 3306",
+    connectionMode: "Direct TCP or Local Connector Agent",
+    requiredApps: [
+      "MySQL server running (default Port 3306).",
+      "Local Connector Agent required for localhost/private network DBs when using hosted app.",
+    ],
+    dataRequirements: ["Target database/schema exists with tables."],
+    permissions: ["User with SELECT and SHOW VIEW privileges on the target database."],
+    checklist: [
+      "MySQL server is running on host/port (default 3306)",
+      "Database Name exists and contains tables",
+      "User credentials have SELECT access",
+    ],
+  },
+  ORACLE: {
+    summary: "Oracle — Port 1521",
+    connectionMode: "Direct TCP or Local Connector Agent",
+    requiredApps: [
+      "Oracle listener running (default Port 1521).",
+      "Local Connector Agent required for localhost/private network DBs when using hosted app.",
+    ],
+    dataRequirements: ["Service Name / SID and Schema (Owner) exist with tables."],
+    permissions: ["User with CREATE SESSION and SELECT on target schema tables/ALL_TAB_COLUMNS."],
+    checklist: [
+      "Oracle listener is reachable on port 1521",
+      "Service Name (Database) and Schema / Owner are known",
+      "User has SELECT access on target tables",
+    ],
+  },
+  SNOWFLAKE: {
+    summary: "Snowflake — Port 443",
+    connectionMode: "Direct Cloud HTTPS (No Local Connector Needed)",
+    requiredApps: ["Active Snowflake account (no local software required)."],
+    dataRequirements: [
+      "Account host (<org>-<account>.snowflakecomputing.com), Warehouse, Database, and Schema (e.g. PUBLIC) exist with tables.",
+    ],
+    permissions: ["Role with USAGE on warehouse/database/schema and SELECT on tables."],
+    checklist: [
+      "Snowflake Account Host URL is ready",
+      "Warehouse, Database, and Schema exist and contain tables",
+      "Username & Password (and optional Role/Warehouse) are ready",
+    ],
+  },
+  BIGQUERY: {
+    summary: "GCP BigQuery — Port 443",
+    connectionMode: "Direct Cloud HTTPS (No Local Connector Needed)",
+    requiredApps: [
+      "Google Cloud Project with BigQuery API enabled.",
+      "Auth Option A: Service Account .json key from GCP IAM.",
+      "Auth Option B (ADC): Install Google Cloud CLI (gcloud) and run \"gcloud auth application-default login\".",
+    ],
+    dataRequirements: [
+      "GCP Project ID, BigQuery Dataset ID, and matching Processing Location (e.g. US, EU, asia-south1) with loaded tables.",
+    ],
+    permissions: ["BigQuery Data Viewer (roles/bigquery.dataViewer) + BigQuery Job User (roles/bigquery.jobUser)."],
+    checklist: [
+      "GCP Project ID and BigQuery Dataset ID exist with tables loaded",
+      "IAM roles BigQuery Data Viewer & BigQuery Job User are assigned",
+      "Service Account .json key OR gcloud ADC JSON (application_default_credentials.json) is ready",
+    ],
+    quickTip:
+      "On Windows, gcloud ADC saves to %APPDATA%\\gcloud\\application_default_credentials.json — click \"Upload .json Key\" when using the hosted app.",
+  },
+  HIVE: {
+    summary: "Apache Hive — Port 10000",
+    connectionMode: "Direct Thrift or Local Connector Agent",
+    requiredApps: [
+      "Apache HiveServer2 running and listening on Thrift Port 10000 (e.g. Docker container).",
+      "Local Connector Agent required if Hive runs locally while using hosted app.",
+    ],
+    dataRequirements: ["Hive database exists with tables loaded (Parquet, ORC, or delimited Text/CSV)."],
+    permissions: ["Hive user (default: hive; leave password blank for NONE/NOSASL)."],
+    checklist: [
+      "HiveServer2 is running and listening on port 10000",
+      "Target Hive database and tables are created/loaded",
+      "Auth mode matches HiveServer2 (blank password for NONE/NOSASL)",
+    ],
+  },
+  REST_API: {
+    summary: "REST API — Port 443 / HTTP",
+    connectionMode: "Direct Cloud / HTTP (No Local Connector Needed)",
+    requiredApps: [
+      "Live HTTP/HTTPS JSON API reachable from the backend (for local mock APIs on hosted Render, expose via ngrok/Cloudflare Tunnel).",
+    ],
+    dataRequirements: [
+      "Base URL + comma-separated endpoint paths returning JSON arrays or objects (e.g. { \"items\": [...] } or { \"total\": 100, \"users\": [...] }).",
+    ],
+    permissions: ["Auth matching API: None (Public), Bearer Token, API Key header, or Basic Auth."],
+    checklist: [
+      "Base URL is reachable and returns valid JSON",
+      "Port is 443 for https:// URLs (or 80 / custom port for http://)",
+      "Endpoint names are comma-separated and JSON Data Path is set if nested",
+    ],
+    quickTip: "For any https:// public API (e.g. https://dummyjson.com), always set Port to 443.",
+  },
+  AWS_S3: {
+    summary: "Amazon S3 — Port 443",
+    connectionMode: "Direct Cloud HTTPS (No Local Connector Needed)",
+    requiredApps: ["AWS S3 bucket (or S3-compatible endpoint like MinIO). No local agent needed."],
+    dataRequirements: ["Bucket Name + optional Prefix containing .csv, .json, .jsonl/.ndjson, or .parquet files."],
+    permissions: [
+      "IAM Access Key ID + Secret Access Key with AmazonS3ReadOnlyAccess (or use https://s3.<region>.amazonaws.com with blank keys for public AWS Open Data buckets).",
+    ],
+    checklist: [
+      "S3 Bucket Name exists and contains CSV/JSON/Parquet files",
+      "Region (e.g. us-east-1) or full https:// S3 endpoint URL is entered",
+      "IAM Access Key & Secret Key are ready (or left blank for public buckets)",
+    ],
+  },
+};
+
+const LOCAL_CONNECTOR_ENGINES = ["SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "HIVE"];
+
+function isHostedDeployment(): boolean {
+  return typeof window !== "undefined" && !["localhost", "127.0.0.1"].includes(window.location.hostname);
+}
+
+function SourceFieldWarning({ message, actionLabel, onAction }: { message: string; actionLabel?: string; onAction?: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="source-field-warning"
+      style={{
+        display: "flex",
+        alignItems: "flex-start",
+        gap: 8,
+        margin: "-4px 0 12px",
+        padding: "8px 10px",
+        borderRadius: 8,
+        fontSize: 12,
+        lineHeight: 1.45,
+        background: "rgba(245, 158, 11, 0.12)",
+        border: "1px solid rgba(245, 158, 11, 0.5)",
+        color: "#92400e",
+      }}
+    >
+      <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+      <span style={{ flex: 1 }}>{message}</span>
+      {actionLabel && onAction && (
+        <button
+          type="button"
+          onClick={onAction}
+          style={{
+            flexShrink: 0,
+            fontSize: 11.5,
+            fontWeight: 600,
+            padding: "2px 10px",
+            borderRadius: 6,
+            cursor: "pointer",
+            border: "1px solid rgba(180, 83, 9, 0.5)",
+            background: "#ffffff",
+            color: "#b45309",
+          }}
+        >
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  );
+}
 type Inv = {
   id: string;
   database: string;
@@ -1266,6 +1470,12 @@ function AppInner({
     data_path: "",
     api_key_header: "X-API-Key",
   });
+  const [prereqPanelOpen, setPrereqPanelOpen] = useState(true);
+  const [sourceModalStep, setSourceModalStep] = useState<"select" | "configure">("select");
+  const [bqKeyFileName, setBqKeyFileName] = useState<string>("");
+  const [bqShowRawJson, setBqShowRawJson] = useState<boolean>(false);
+  const [preflightGate, setPreflightGate] = useState<PreflightGate>({ allPass: false, running: false, stale: false, draftSourceId: null });
+  const [preflightRunSignal, setPreflightRunSignal] = useState(0);
   const [testedSource, setTestedSource] = useState<Source | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [testTimestamp, setTestTimestamp] = useState<string>("");
@@ -2686,6 +2896,10 @@ function AppInner({
       data_path: "",
       api_key_header: "X-API-Key",
     });
+    setPrereqPanelOpen(true);
+    setSourceModalStep("select");
+    setBqKeyFileName("");
+    setBqShowRawJson(false);
     setNewSourceModalOpen(true);
   }
 
@@ -2717,6 +2931,10 @@ function AppInner({
       data_path: opts.data_path || "",
       api_key_header: opts.api_key_header || "X-API-Key",
     });
+    setPrereqPanelOpen(false);
+    setSourceModalStep("configure");
+    setBqKeyFileName("");
+    setBqShowRawJson(false);
     setNewSourceModalOpen(true);
   }
 
@@ -2736,16 +2954,18 @@ function AppInner({
     });
   }
 
-  async function handleCreateSource(e?: React.FormEvent) {
-    if (e) e.preventDefault();
-    if (!pid) return;
-    const { profile_name, server_name, database_name } = newSourceForm;
-    if (!profile_name.trim() || !server_name.trim() || !database_name.trim()) return;
-    await action(async () => {
-      const payload = {
+  function buildSourcePayload(form: typeof newSourceForm = newSourceForm) {
+    const newSourceForm = form;
+    const { profile_name, server_name, database_name } = form;
+    const resolvedDb =
+      database_name.trim() ||
+      (newSourceForm.engine === "ORACLE"
+        ? newSourceForm.service_name.trim() || newSourceForm.sid.trim() || newSourceForm.schema_name.trim() || "freepdb1"
+        : "");
+    return {
         profile_name: profile_name.trim(),
         server_name: server_name.trim(),
-        database_name: database_name.trim(),
+        database_name: resolvedDb,
         engine: newSourceForm.engine,
         port: Number(newSourceForm.port),
         schema_name: newSourceForm.schema_name.trim() || undefined,
@@ -2764,7 +2984,22 @@ function AppInner({
         endpoints: newSourceForm.engine === "REST_API" ? newSourceForm.endpoints.trim() || undefined : undefined,
         data_path: newSourceForm.engine === "REST_API" ? newSourceForm.data_path.trim() || undefined : undefined,
         api_key_header: newSourceForm.engine === "REST_API" ? newSourceForm.api_key_header.trim() || undefined : undefined,
-      };
+    };
+  }
+
+  async function handleCreateSource(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!pid) return;
+    const basePayload = buildSourcePayload();
+    const { profile_name, server_name, database_name } = basePayload;
+    if (!profile_name || !server_name || !database_name) return;
+    if (!editingSource && !preflightGate.allPass) {
+      // Footer gate: "+ Add Source" unlocks only after every automated readiness check returns PASS.
+      setPreflightRunSignal((n) => n + 1);
+      return;
+    }
+    await action(async () => {
+      const payload = { ...buildSourcePayload(), draft_source_id: preflightGate.draftSourceId || undefined };
 
       if (editingSource) {
         await api(`/projects/${pid}/sources/${editingSource.id}`, {
@@ -7263,16 +7498,30 @@ function AppInner({
                   onClick={() => setNewSourceModalOpen(false)}
                 >
                   <div
-                    className="source-modal-card"
+                    className={`source-modal-card ${
+                      !editingSource && sourceModalStep === "select"
+                        ? "picker-mode"
+                        : !editingSource
+                        ? "agent-only-mode"
+                        : ""
+                    }`}
                     onClick={(e) => e.stopPropagation()}
                   >
                     <div className="project-modal-header">
                       <div>
-                        <h3>{editingSource ? "Edit Database Source" : "Add Database Source"}</h3>
+                        <h3>
+                          {editingSource
+                            ? "Edit Database Source"
+                            : sourceModalStep === "select"
+                            ? "Select a Data Source"
+                            : `Configure ${SOURCE_ENGINES[newSourceForm.engine].label}`}
+                        </h3>
                         <p>
                           {editingSource
                             ? `Update connection parameters and credentials for ${editingSource.profile_name}.`
-                            : "Select an engine and configure its connection profile. Stages 2–8 remain unchanged."}
+                            : sourceModalStep === "select"
+                            ? "Choose the database, cloud warehouse, storage, or API you want to connect."
+                            : "The automated Readiness Agent checks requirements and discovers databases/targets for you."}
                         </p>
                       </div>
                       <button
@@ -7286,103 +7535,383 @@ function AppInner({
                       </button>
                     </div>
 
-                    <form onSubmit={handleCreateSource}>
-                      <div className="project-modal-body">
-                        <div className="project-form-group">
-                          <label>Database Engine *</label>
-                          <div className="source-engine-grid">
+                    {!editingSource && sourceModalStep === "select" ? (
+                      <>
+                        <div className="project-modal-body">
+                          <div className="source-picker-grid">
                             {(Object.keys(SOURCE_ENGINES) as Array<keyof typeof SOURCE_ENGINES>).map((engine) => {
                               const item = SOURCE_ENGINES[engine];
+                              const isCloud = ["SNOWFLAKE", "BIGQUERY", "REST_API", "AWS_S3"].includes(engine);
                               return (
-                                <button key={engine} type="button"
-                                  className={`source-engine-tile ${newSourceForm.engine === engine ? "active" : ""}`}
+                                <button
+                                  key={engine}
+                                  type="button"
+                                  className="source-picker-tile"
                                   style={{ "--engine-color": item.color } as React.CSSProperties}
-                                  onClick={() => setNewSourceForm({
-                                    ...newSourceForm, engine,
-                                    port: engine === "REST_API" ? 9000 : item.port,
-                                    schema_name: item.schema,
-                                    profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : engine === "REST_API" ? "RestAPI1" : engine === "AWS_S3" ? "AmazonS3_1" : `${item.label}1`,
-                                    server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : engine === "REST_API" ? "http://127.0.0.1:9000" : engine === "AWS_S3" ? "us-east-1" : (["bigquery.googleapis.com", "http://127.0.0.1:9000", "us-east-1"].includes(newSourceForm.server_name) ? "localhost" : newSourceForm.server_name),
-                                    database_name: engine === "REST_API" ? (newSourceForm.database_name || "MigrationDemoAPI") : newSourceForm.database_name,
-                                    endpoints: engine === "REST_API" ? (newSourceForm.endpoints || "customers, products, orders, orderitems, payments") : newSourceForm.endpoints,
-                                    username: engine === "HIVE" ? (newSourceForm.username || "hive") : newSourceForm.username,
-                                    auth_mode: engine === "SQLSERVER" ? "WINDOWS" : (engine === "HIVE" || engine === "REST_API") ? "NONE" : "PASSWORD",
-                                  })}>
-                                  <div className="source-engine-icon-wrap">
-                                    {engine === "SNOWFLAKE" || engine === "BIGQUERY" || engine === "REST_API" || engine === "AWS_S3" ? <Cloud size={18} /> : <Database size={18} />}
+                                  onClick={() => {
+                                    setNewSourceForm({
+                                      ...newSourceForm,
+                                      engine,
+                                      port: engine === "REST_API" ? 9000 : item.port,
+                                      schema_name: item.schema,
+                                      profile_name: engine === "SQLSERVER" ? "SQLServer1" : engine === "BIGQUERY" ? "BigQuery1" : engine === "HIVE" ? "Hive1" : engine === "REST_API" ? "RestAPI1" : engine === "AWS_S3" ? "AmazonS3_1" : `${item.label}1`,
+                                      server_name: engine === "BIGQUERY" ? "bigquery.googleapis.com" : engine === "HIVE" ? "localhost" : engine === "REST_API" ? "http://127.0.0.1:9000" : engine === "AWS_S3" ? "us-east-1" : (["bigquery.googleapis.com", "http://127.0.0.1:9000", "us-east-1"].includes(newSourceForm.server_name) ? "localhost" : newSourceForm.server_name),
+                                      database_name: engine === "REST_API" ? (newSourceForm.database_name || "MigrationDemoAPI") : newSourceForm.database_name,
+                                      endpoints: engine === "REST_API" ? (newSourceForm.endpoints || "customers, products, orders, orderitems, payments") : newSourceForm.endpoints,
+                                      username: engine === "HIVE" ? (newSourceForm.username || "hive") : newSourceForm.username,
+                                      auth_mode: engine === "SQLSERVER" ? "WINDOWS" : (engine === "HIVE" || engine === "REST_API") ? "NONE" : "PASSWORD",
+                                    });
+                                    setPrereqPanelOpen(true);
+                                    setSourceModalStep("configure");
+                                  }}
+                                >
+                                  <div className="source-picker-icon">
+                                    {isCloud ? <Cloud size={24} /> : <Database size={24} />}
                                   </div>
                                   <b>{item.label}</b>
-                                  <span>Port {item.port}</span>
+                                  <span className="source-picker-port">Port {item.port}</span>
                                 </button>
                               );
                             })}
                           </div>
-                          {(newSourceForm.engine === "SNOWFLAKE" || newSourceForm.engine === "BIGQUERY" || newSourceForm.engine === "REST_API" || newSourceForm.engine === "AWS_S3") && (
-                            <div
-                              role="status"
-                              style={{
-                                marginTop: 12,
-                                padding: "12px 14px",
-                                borderRadius: 10,
-                                background: newSourceForm.engine === "AWS_S3"
-                                  ? "linear-gradient(135deg, rgba(249, 115, 22, 0.14), rgba(245, 158, 11, 0.10))"
-                                  : newSourceForm.engine === "REST_API"
-                                  ? "linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(6, 182, 212, 0.10))"
-                                  : newSourceForm.engine === "BIGQUERY"
-                                  ? "linear-gradient(135deg, rgba(66, 133, 244, 0.14), rgba(52, 168, 83, 0.10))"
-                                  : "linear-gradient(135deg, rgba(41, 181, 232, 0.14), rgba(37, 99, 235, 0.10))",
-                                border: newSourceForm.engine === "AWS_S3"
-                                  ? "1px solid rgba(249, 115, 22, 0.55)"
-                                  : newSourceForm.engine === "REST_API"
-                                  ? "1px solid rgba(16, 185, 129, 0.55)"
-                                  : newSourceForm.engine === "BIGQUERY"
-                                  ? "1px solid rgba(66, 133, 244, 0.55)"
-                                  : "1px solid rgba(41, 181, 232, 0.55)",
-                                boxShadow: newSourceForm.engine === "AWS_S3"
-                                  ? "0 0 18px rgba(249, 115, 22, 0.2)"
-                                  : newSourceForm.engine === "REST_API"
-                                  ? "0 0 18px rgba(16, 185, 129, 0.2)"
-                                  : newSourceForm.engine === "BIGQUERY"
-                                  ? "0 0 18px rgba(66, 133, 244, 0.22)"
-                                  : "0 0 18px rgba(41, 181, 232, 0.25)",
-                                display: "flex",
-                                alignItems: "flex-start",
-                                gap: 10,
-                              }}
-                            >
+                        </div>
+                        <div className="project-modal-actions">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => {
+                              setNewSourceModalOpen(false);
+                              setEditingSource(null);
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                    <form onSubmit={handleCreateSource}>
+                      <div className="project-modal-body">
+                        {(() => {
+                          const isAgentOnlyLocal = !editingSource;
+                          return (
+                        <div className={isAgentOnlyLocal ? "" : "source-modal-split"}>
+                          <div className={isAgentOnlyLocal ? "" : "source-modal-left"}>
+                            {!editingSource && (
                               <div
                                 style={{
-                                  width: 30,
-                                  height: 30,
-                                  borderRadius: 8,
-                                  background: newSourceForm.engine === "AWS_S3" ? "#ea580c" : newSourceForm.engine === "REST_API" ? "#059669" : newSourceForm.engine === "BIGQUERY" ? "#2563eb" : "#0284c7",
-                                  color: "#ffffff",
                                   display: "flex",
                                   alignItems: "center",
-                                  justifyContent: "center",
-                                  flexShrink: 0,
-                                  boxShadow: "0 0 10px rgba(2, 132, 199, 0.45)",
+                                  justifyContent: "space-between",
+                                  gap: 8,
+                                  marginBottom: 10,
+                                  padding: "10px 12px",
+                                  borderRadius: 10,
+                                  background: "#f8fafc",
+                                  border: "1px solid #e2e8f0",
                                 }}
                               >
-                                <Cloud size={16} />
-                              </div>
-                              <div style={{ fontSize: 12, lineHeight: 1.45, color: "#0c4a6e" }}>
-                                <div style={{ fontWeight: 700, fontSize: 12.5, color: newSourceForm.engine === "AWS_S3" ? "#c2410c" : newSourceForm.engine === "REST_API" ? "#047857" : "#0369a1", marginBottom: 2 }}>
-                                  Direct Cloud / HTTP Connection — No Local Connector Needed
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                  <span
+                                    style={{
+                                      width: 28,
+                                      height: 28,
+                                      borderRadius: 7,
+                                      background: SOURCE_ENGINES[newSourceForm.engine].color,
+                                      color: "#fff",
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                    }}
+                                  >
+                                    {["SNOWFLAKE", "BIGQUERY", "REST_API", "AWS_S3"].includes(newSourceForm.engine) ? <Cloud size={15} /> : <Database size={15} />}
+                                  </span>
+                                  <strong style={{ fontSize: 13.5, color: "#0f172a" }}>{SOURCE_ENGINES[newSourceForm.engine].label}</strong>
                                 </div>
-                                <div>
-                                  {newSourceForm.engine === "AWS_S3"
-                                    ? <>Amazon S3 connects directly over encrypted HTTPS (Port 443) and supports CSV, JSON, and Parquet files on the AWS Free Tier. You do <b>not</b> need the Local Connector Agent.</>
-                                    : newSourceForm.engine === "REST_API"
-                                    ? <>REST API connects directly over HTTP/HTTPS and auto-infers table schemas from JSON endpoints. You do <b>not</b> need the Local Connector Agent.</>
-                                    : newSourceForm.engine === "BIGQUERY"
-                                    ? <>Google BigQuery connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>
-                                    : <>Snowflake connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.</>}
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: "4px 10px", fontSize: 12 }}
+                                  onClick={() => setSourceModalStep("select")}
+                                >
+                                  Change Source
+                                </button>
+                              </div>
+                            )}
+                            {pid && (
+                              <SourcePreflightAgent
+                                projectId={pid}
+                                engine={newSourceForm.engine}
+                                engineLabel={SOURCE_ENGINES[newSourceForm.engine].label}
+                                engineColor={SOURCE_ENGINES[newSourceForm.engine].color}
+                                spec={SOURCE_PREREQUISITES[newSourceForm.engine]}
+                                editingSourceId={editingSource ? editingSource.id : null}
+                                form={newSourceForm}
+                                buildDraftConfig={() => ({ ...buildSourcePayload(), password: newSourceForm.password })}
+                                expanded={prereqPanelOpen}
+                                onToggle={() => setPrereqPanelOpen((v) => !v)}
+                                onPatch={(patch) => setNewSourceForm((prev) => ({ ...prev, ...patch }))}
+                                onGateChange={setPreflightGate}
+                                runSignal={preflightRunSignal}
+                              />
+                            )}
+                            {isAgentOnlyLocal && !preflightGate.allPass && ["POSTGRESQL", "MYSQL", "ORACLE"].includes(newSourceForm.engine) && (
+                              <div
+                                style={{
+                                  marginTop: 12,
+                                  padding: "12px 14px",
+                                  borderRadius: 10,
+                                  border: "1px solid #cbd5e1",
+                                  background: "#f8fafc",
+                                  display: "grid",
+                                  gridTemplateColumns: "1fr 1fr",
+                                  gap: 12,
+                                }}
+                              >
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Username (if not auto-detected)</label>
+                                  <input
+                                    value={newSourceForm.username}
+                                    placeholder={newSourceForm.engine === "POSTGRESQL" ? "e.g. postgres" : newSourceForm.engine === "MYSQL" ? "e.g. root" : "e.g. system"}
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Password (if required by DB)</label>
+                                  <input
+                                    type="password"
+                                    value={newSourceForm.password}
+                                    placeholder="Enter DB password"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                  />
                                 </div>
                               </div>
-                            </div>
-                          )}
-                        </div>
+                            )}
+                            {isAgentOnlyLocal && !preflightGate.allPass && newSourceForm.engine === "SNOWFLAKE" && (
+                              <div
+                                style={{
+                                  marginTop: 12,
+                                  padding: "12px 14px",
+                                  borderRadius: 10,
+                                  border: "1px solid #cbd5e1",
+                                  background: "#f8fafc",
+                                  display: "grid",
+                                  gridTemplateColumns: "1fr 1fr",
+                                  gap: 12,
+                                }}
+                              >
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Snowflake Account / Host *</label>
+                                  <input
+                                    value={newSourceForm.server_name}
+                                    placeholder="e.g. xy12345.us-east-1.snowflakecomputing.com"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Target Schema *</label>
+                                  <input
+                                    value={newSourceForm.schema_name}
+                                    placeholder="e.g. PUBLIC or RETAIL"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Username *</label>
+                                  <input
+                                    value={newSourceForm.username}
+                                    placeholder="Snowflake username"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Password *</label>
+                                  <input
+                                    type="password"
+                                    value={newSourceForm.password}
+                                    placeholder="Snowflake password"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                            {isAgentOnlyLocal && !preflightGate.allPass && newSourceForm.engine === "BIGQUERY" && (
+                              <div
+                                style={{
+                                  marginTop: 12,
+                                  padding: "12px 14px",
+                                  borderRadius: 10,
+                                  border: "1px solid #cbd5e1",
+                                  background: "#f8fafc",
+                                  display: "grid",
+                                  gridTemplateColumns: "1fr 1fr",
+                                  gap: 12,
+                                }}
+                              >
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>GCP Project ID *</label>
+                                  <input
+                                    value={newSourceForm.database_name}
+                                    placeholder="e.g. my-gcp-analytics-prod"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, database_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>BigQuery Dataset ID *</label>
+                                  <input
+                                    value={newSourceForm.schema_name}
+                                    placeholder="e.g. retail_analytics"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0, gridColumn: "1 / -1" }}>
+                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                                    <label style={{ margin: 0 }}>Service Account JSON Key / Access Token</label>
+                                    <label
+                                      style={{
+                                        cursor: "pointer",
+                                        fontSize: 12,
+                                        fontWeight: 700,
+                                        color: "#1d4ed8",
+                                        padding: "4px 10px",
+                                        borderRadius: 7,
+                                        border: "1px solid rgba(37, 99, 235, 0.45)",
+                                        background: "rgba(37, 99, 235, 0.1)",
+                                      }}
+                                    >
+                                      Upload .json Key
+                                      <input
+                                        type="file"
+                                        accept=".json,application/json"
+                                        style={{ display: "none" }}
+                                        onChange={(e) => {
+                                          const file = e.target.files?.[0];
+                                          if (!file) return;
+                                          setBqKeyFileName(file.name);
+                                          const reader = new FileReader();
+                                          reader.onload = () => {
+                                            const text = String(reader.result || "");
+                                            try {
+                                              const parsed = JSON.parse(text);
+                                              setNewSourceForm((prev) => ({
+                                                ...prev,
+                                                password: text,
+                                                database_name: prev.database_name || parsed.project_id || parsed.quota_project_id || "",
+                                                username: prev.username || parsed.client_email || "",
+                                              }));
+                                            } catch {
+                                              setNewSourceForm((prev) => ({ ...prev, password: text }));
+                                            }
+                                          };
+                                          reader.readAsText(file);
+                                        }}
+                                      />
+                                    </label>
+                                  </div>
+                                  {newSourceForm.password.trim().startsWith("{") ? (
+                                    <div style={{ fontSize: 12, fontWeight: 700, color: "#047857", padding: "8px 10px", background: "rgba(16, 185, 129, 0.1)", borderRadius: 8, border: "1px solid rgba(16, 185, 129, 0.4)" }}>
+                                      {bqKeyFileName || "JSON Credential"} loaded &amp; secured — click Re-Check above.
+                                    </div>
+                                  ) : (
+                                    <input
+                                      type="password"
+                                      value={newSourceForm.password}
+                                      placeholder="Leave blank for ADC, paste ya29... token, or Upload .json Key"
+                                      onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            {isAgentOnlyLocal && !preflightGate.allPass && newSourceForm.engine === "AWS_S3" && (
+                              <div
+                                style={{
+                                  marginTop: 12,
+                                  padding: "12px 14px",
+                                  borderRadius: 10,
+                                  border: "1px solid #cbd5e1",
+                                  background: "#f8fafc",
+                                  display: "grid",
+                                  gridTemplateColumns: "1fr 1fr",
+                                  gap: 12,
+                                }}
+                              >
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>AWS Region / Endpoint *</label>
+                                  <input
+                                    value={newSourceForm.server_name}
+                                    placeholder="e.g. us-east-1 or https://s3.us-east-1.amazonaws.com"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>S3 Bucket Name *</label>
+                                  <input
+                                    value={newSourceForm.database_name}
+                                    placeholder="e.g. noaa-ghcn-pds"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, database_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>S3 Prefix / Folder (optional)</label>
+                                  <input
+                                    value={newSourceForm.schema_name}
+                                    placeholder="e.g. csv/by_year/176"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>AWS Access Key ID (optional)</label>
+                                  <input
+                                    value={newSourceForm.username}
+                                    placeholder="Leave blank for public bucket"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, username: e.target.value })}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                            {isAgentOnlyLocal && !preflightGate.allPass && newSourceForm.engine === "REST_API" && (
+                              <div
+                                style={{
+                                  marginTop: 12,
+                                  padding: "12px 14px",
+                                  borderRadius: 10,
+                                  border: "1px solid #cbd5e1",
+                                  background: "#f8fafc",
+                                  display: "grid",
+                                  gridTemplateColumns: "1fr 1fr",
+                                  gap: 12,
+                                }}
+                              >
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Base URL *</label>
+                                  <input
+                                    value={newSourceForm.server_name}
+                                    placeholder="e.g. https://dummyjson.com or http://127.0.0.1:9000"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0 }}>
+                                  <label>Port *</label>
+                                  <input
+                                    type="number"
+                                    value={newSourceForm.port}
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, port: Number(e.target.value) })}
+                                  />
+                                </div>
+                                <div className="project-form-group" style={{ marginBottom: 0, gridColumn: "1 / -1" }}>
+                                  <label>API Endpoints (comma-separated) *</label>
+                                  <input
+                                    value={newSourceForm.endpoints}
+                                    placeholder="e.g. users, posts, products"
+                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, endpoints: e.target.value })}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {!isAgentOnlyLocal && (
+                          <div className="source-modal-right">
                         <div className="project-form-group">
                           <label>Profile Name *</label>
                           <input
@@ -7404,6 +7933,18 @@ function AppInner({
                             required
                           />
                         </div>
+                        {LOCAL_CONNECTOR_ENGINES.includes(newSourceForm.engine) &&
+                          /^(localhost|127\.0\.0\.1)\b/i.test(newSourceForm.server_name.trim()) &&
+                          isHostedDeployment() && (
+                            <SourceFieldWarning message="Connecting to localhost from a hosted deployment requires the Local Connector Agent running on your machine." />
+                          )}
+                        {newSourceForm.engine === "AWS_S3" &&
+                          !newSourceForm.username.trim() &&
+                          !newSourceForm.password.trim() &&
+                          !editingSource &&
+                          !newSourceForm.server_name.trim().startsWith("http") && (
+                            <SourceFieldWarning message="Leaving AWS keys blank requires either an IAM role on the host or a full https:// S3 endpoint URL (e.g. https://s3.us-east-1.amazonaws.com) for public buckets." />
+                          )}
 
                         <div className="source-form-row">
                           <div className="project-form-group">
@@ -7419,6 +7960,15 @@ function AppInner({
                             </div>
                           )}
                         </div>
+                        {newSourceForm.engine === "REST_API" &&
+                          newSourceForm.server_name.trim().toLowerCase().startsWith("https://") &&
+                          Number(newSourceForm.port) !== 443 && (
+                            <SourceFieldWarning
+                              message="HTTPS REST APIs normally use Port 443. Non-443 ports are appended to the URL and may fail to connect."
+                              actionLabel="Set Port 443"
+                              onAction={() => setNewSourceForm((prev) => ({ ...prev, port: 443 }))}
+                            />
+                          )}
 
                         {newSourceForm.engine === "ORACLE" && (
                           <div className="source-form-row">
@@ -7545,20 +8095,22 @@ function AppInner({
                               </div>
                             </div>
                             <div className="project-form-group">
-                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                                <label style={{ margin: 0 }}>
+                              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                                <label style={{ margin: 0, flex: "1 1 240px" }}>
                                   Service Account JSON Key / Access Token {editingSource ? "(leave blank to keep existing)" : "(optional — leave blank for ADC)"}
                                 </label>
                                 <label
                                   style={{
                                     cursor: "pointer",
-                                    fontSize: 11.5,
-                                    fontWeight: 600,
-                                    color: "#2563eb",
-                                    padding: "3px 10px",
-                                    borderRadius: 6,
-                                    border: "1px solid rgba(37, 99, 235, 0.35)",
-                                    background: "rgba(37, 99, 235, 0.08)",
+                                    fontSize: 12,
+                                    fontWeight: 700,
+                                    color: "#1d4ed8",
+                                    padding: "5px 12px",
+                                    borderRadius: 7,
+                                    border: "1px solid rgba(37, 99, 235, 0.45)",
+                                    background: "rgba(37, 99, 235, 0.1)",
+                                    whiteSpace: "nowrap",
+                                    flexShrink: 0,
                                   }}
                                 >
                                   Upload .json Key
@@ -7569,6 +8121,8 @@ function AppInner({
                                     onChange={(e) => {
                                       const file = e.target.files?.[0];
                                       if (!file) return;
+                                      setBqKeyFileName(file.name);
+                                      setBqShowRawJson(false);
                                       const reader = new FileReader();
                                       reader.onload = () => {
                                         const text = String(reader.result || "");
@@ -7577,7 +8131,7 @@ function AppInner({
                                           setNewSourceForm((prev) => ({
                                             ...prev,
                                             password: text,
-                                            database_name: prev.database_name || parsed.project_id || "",
+                                            database_name: prev.database_name || parsed.project_id || parsed.quota_project_id || "",
                                             username: prev.username || parsed.client_email || "",
                                           }));
                                         } catch {
@@ -7589,14 +8143,149 @@ function AppInner({
                                   />
                                 </label>
                               </div>
-                              <textarea
-                                rows={3}
-                                value={newSourceForm.password}
-                                placeholder={editingSource ? "•••••••• (unchanged)" : "Leave blank to use Application Default Credentials (gcloud auth application-default login), OR paste Access Token (`ya29...`), OR paste Service Account JSON"}
-                                onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
-                                style={{ fontFamily: "monospace", fontSize: 11.5, resize: "vertical" }}
-                              />
+                              {(() => {
+                                const raw = newSourceForm.password.trim();
+                                let parsedCred: Record<string, any> | null = null;
+                                if (raw.startsWith("{")) {
+                                  try {
+                                    parsedCred = JSON.parse(raw);
+                                  } catch {
+                                    parsedCred = null;
+                                  }
+                                }
+                                if (parsedCred && !bqShowRawJson) {
+                                  const credType = String(parsedCred.type || "").toLowerCase();
+                                  const typeLabel =
+                                    credType === "authorized_user"
+                                      ? "ADC Authorized User"
+                                      : credType === "service_account"
+                                      ? "Service Account Key"
+                                      : "GCP JSON Credential";
+                                  const projId = parsedCred.project_id || parsedCred.quota_project_id || "—";
+                                  const acct =
+                                    parsedCred.client_email ||
+                                    (parsedCred.client_id ? `${String(parsedCred.client_id).slice(0, 22)}…` : "—");
+                                  return (
+                                    <div
+                                      style={{
+                                        border: "1px solid rgba(16, 185, 129, 0.45)",
+                                        background: "linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(248, 250, 252, 0.95))",
+                                        borderRadius: 10,
+                                        padding: "12px 14px",
+                                        display: "flex",
+                                        flexDirection: "column",
+                                        gap: 10,
+                                      }}
+                                    >
+                                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                          <CheckCircle2 size={16} color="#059669" />
+                                          <span style={{ fontWeight: 700, fontSize: 13, color: "#0f172a" }}>
+                                            {bqKeyFileName || "JSON Credential Loaded"}
+                                          </span>
+                                          <span
+                                            style={{
+                                              fontSize: 11,
+                                              fontWeight: 700,
+                                              padding: "2px 8px",
+                                              borderRadius: 999,
+                                              background: "rgba(37, 99, 235, 0.12)",
+                                              color: "#1d4ed8",
+                                            }}
+                                          >
+                                            {typeLabel}
+                                          </span>
+                                        </div>
+                                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                          <button
+                                            type="button"
+                                            onClick={() => setBqShowRawJson(true)}
+                                            style={{
+                                              background: "transparent",
+                                              border: "none",
+                                              color: "#475569",
+                                              fontSize: 11.5,
+                                              fontWeight: 600,
+                                              cursor: "pointer",
+                                              textDecoration: "underline",
+                                            }}
+                                          >
+                                            View Raw
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setNewSourceForm((prev) => ({ ...prev, password: "" }));
+                                              setBqKeyFileName("");
+                                              setBqShowRawJson(false);
+                                            }}
+                                            style={{
+                                              background: "#ffffff",
+                                              border: "1px solid #cbd5e1",
+                                              borderRadius: 6,
+                                              padding: "2px 9px",
+                                              color: "#dc2626",
+                                              fontSize: 11.5,
+                                              fontWeight: 700,
+                                              cursor: "pointer",
+                                            }}
+                                          >
+                                            Clear
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+                                        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 7, padding: "6px 10px" }}>
+                                          <div style={{ fontSize: 10.5, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>Detected Project ID</div>
+                                          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a", marginTop: 2, overflowWrap: "anywhere" }}>{projId}</div>
+                                        </div>
+                                        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 7, padding: "6px 10px" }}>
+                                          <div style={{ fontSize: 10.5, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>Client / Account</div>
+                                          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a", marginTop: 2, overflowWrap: "anywhere" }}>{acct}</div>
+                                        </div>
+                                        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 7, padding: "6px 10px" }}>
+                                          <div style={{ fontSize: 10.5, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>Secret Key / Token</div>
+                                          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#047857", marginTop: 2 }}>Secured &amp; Hidden</div>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                return (
+                                  <>
+                                    {parsedCred && bqShowRawJson && (
+                                      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
+                                        <button
+                                          type="button"
+                                          onClick={() => setBqShowRawJson(false)}
+                                          style={{
+                                            background: "transparent",
+                                            border: "none",
+                                            color: "#1d4ed8",
+                                            fontSize: 11.5,
+                                            fontWeight: 700,
+                                            cursor: "pointer",
+                                            textDecoration: "underline",
+                                          }}
+                                        >
+                                          Hide Raw JSON (Show Summary)
+                                        </button>
+                                      </div>
+                                    )}
+                                    <textarea
+                                      rows={3}
+                                      value={newSourceForm.password}
+                                      placeholder={editingSource ? "•••••••• (unchanged)" : "Leave blank to use Application Default Credentials (gcloud auth application-default login), OR paste Access Token (`ya29...`), OR upload .json Key above"}
+                                      onChange={(e) => setNewSourceForm({ ...newSourceForm, password: e.target.value })}
+                                      style={{ fontFamily: "monospace", fontSize: 11.5, resize: "vertical" }}
+                                    />
+                                  </>
+                                );
+                              })()}
                             </div>
+                            {!editingSource && !newSourceForm.password.trim() && isHostedDeployment() && (
+                              <SourceFieldWarning message="Hosted deployments cannot access local gcloud ADC automatically. Upload your Service Account .json or application_default_credentials.json file above." />
+                            )}
                           </>
                         ) : (
                           <div className="source-form-row">
@@ -7656,9 +8345,9 @@ function AppInner({
                         )}
                         {newSourceForm.engine === "SNOWFLAKE" && (
                           <div className="source-form-row">
-                            <div className="project-form-group"><label>Warehouse *</label>
+                            <div className="project-form-group"><label>Warehouse (optional)</label>
                               <input value={newSourceForm.warehouse} placeholder="e.g. COMPUTE_WH"
-                                onChange={(e) => setNewSourceForm({ ...newSourceForm, warehouse: e.target.value })} required />
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, warehouse: e.target.value })} />
                             </div>
                             <div className="project-form-group"><label>Role (optional)</label>
                               <input value={newSourceForm.role} placeholder="e.g. SYSADMIN"
@@ -7691,9 +8380,23 @@ function AppInner({
                         <div className="project-form-hint">
                           Passwords are encrypted before storage. The local outbound connector remains available for SQL Server sources.
                         </div>
+                          </div>
+                          )}
+                        </div>
+                          );
+                        })()}
                       </div>
 
-                      <div className="project-modal-actions">
+                      <div className="project-modal-actions" style={{ flexWrap: "wrap", gap: 10 }}>
+                        {!editingSource && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setSourceModalStep("select")}
+                          >
+                            Back
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn-secondary"
@@ -7704,16 +8407,44 @@ function AppInner({
                         >
                           Cancel
                         </button>
+                        {(editingSource || !preflightGate.allPass) && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            data-testid="preflight-footer-run"
+                            disabled={preflightGate.running}
+                            onClick={() => {
+                              setPrereqPanelOpen(true);
+                              setPreflightRunSignal((n) => n + 1);
+                            }}
+                            title="Run all automated readiness checks for the current field values"
+                          >
+                            {preflightGate.running ? <RefreshCw size={15} className="spin" /> : <ShieldCheck size={15} />}
+                            {preflightGate.running ? "Agent Checking…" : preflightGate.stale ? "Re-Check" : "Run Agent Check"}
+                          </button>
+                        )}
                         <button
                           type="submit"
                           className="btn-primary-blue"
-                          disabled={!newSourceForm.profile_name.trim() || !newSourceForm.server_name.trim() || !newSourceForm.database_name.trim()}
+                          data-testid="add-source-submit"
+                          disabled={
+                            !newSourceForm.profile_name.trim() ||
+                            !newSourceForm.server_name.trim() ||
+                            !(
+                              newSourceForm.database_name.trim() ||
+                              (newSourceForm.engine === "ORACLE" &&
+                                (newSourceForm.service_name.trim() || newSourceForm.sid.trim() || newSourceForm.schema_name.trim()))
+                            ) ||
+                            (!editingSource && !preflightGate.allPass)
+                          }
+                          title={!editingSource && !preflightGate.allPass ? "Locked until every Prerequisites & Readiness Agent check returns PASS" : undefined}
                         >
-                          {editingSource ? <Pencil size={15} /> : <Plus size={15} />}
+                          {editingSource ? <Pencil size={15} /> : preflightGate.allPass ? <Plus size={15} /> : <Lock size={15} />}
                           {editingSource ? "Save Changes" : "Add Source"}
                         </button>
                       </div>
                     </form>
+                    )}
                   </div>
                 </div>
               )}

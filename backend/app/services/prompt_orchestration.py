@@ -105,7 +105,7 @@ def parse_and_validate_prompt(
     lower = cleaned_prompt.lower()
 
     # 1. Identify source database/profile
-    sources = list(db.scalars(select(MigrationSource).where(MigrationSource.project_id == project_id)).all())
+    sources = list(db.scalars(select(MigrationSource).where(MigrationSource.project_id == project_id, MigrationSource.status != "DRAFT")).all())
     matched_source: MigrationSource | None = None
 
     for s in sources:

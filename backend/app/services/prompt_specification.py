@@ -89,7 +89,7 @@ def _source(db: Session, project_id: str, prompt: str, explicit_source_id: str |
         if src and src.project_id == project_id:
             return src
 
-    sources = list(db.scalars(select(MigrationSource).where(MigrationSource.project_id == project_id)).all())
+    sources = list(db.scalars(select(MigrationSource).where(MigrationSource.project_id == project_id, MigrationSource.status != "DRAFT")).all())
     if not sources:
         raise ValueError("No SQL Server source is registered for this project")
     if len(sources) == 1:

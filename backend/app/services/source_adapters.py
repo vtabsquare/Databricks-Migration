@@ -17,6 +17,54 @@ SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE", 
 DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443, "BIGQUERY": 443, "HIVE": 10000, "REST_API": 443, "AWS_S3": 443}
 DEFAULT_SCHEMAS = {"POSTGRESQL": "public", "SNOWFLAKE": "PUBLIC"}
 
+# ---------------------------------------------------------------------------
+# Prerequisites & Readiness Agent (preflight) vocabulary
+# ---------------------------------------------------------------------------
+PREFLIGHT_CHECK_ORDER = ("network", "data", "permissions", "sample")
+PREFLIGHT_TITLES = {
+    "network": "Apps & Network Reachability",
+    "data": "Data & Objects Present",
+    "permissions": "Auth & Read Permissions",
+    "sample": "Dry-Run Sample Read",
+}
+PREFLIGHT_PHASES = {"network": "A", "data": "B", "permissions": "B", "sample": "B"}
+PREFLIGHT_TARGET_CAP = 25
+
+PREFLIGHT_NETWORK_HINTS = {
+    "SQLSERVER": "Start the SQL Server service and enable TCP/IP on port {port} (SQL Server Configuration Manager). On the hosted app, run the Local Connector Agent on the database machine.",
+    "POSTGRESQL": "Start PostgreSQL and make sure it listens on port {port} (listen_addresses / pg_hba.conf). On the hosted app, run the Local Connector Agent.",
+    "MYSQL": "Start MySQL and make sure it listens on port {port} (bind-address). On the hosted app, run the Local Connector Agent.",
+    "ORACLE": "Start the Oracle listener (lsnrctl start) and confirm port {port} is reachable. On the hosted app, run the Local Connector Agent.",
+    "HIVE": "Start HiveServer2 (e.g. `docker start hive4`) and confirm Thrift port {port} is published. On the hosted app, run the Local Connector Agent.",
+    "SNOWFLAKE": "Check the account host (<org>-<account>.snowflakecomputing.com) and allow outbound HTTPS on port 443.",
+    "BIGQUERY": "Allow outbound HTTPS to bigquery.googleapis.com:443 from the backend.",
+    "REST_API": "Check the Base URL and Port (use 443 for https://). Local mock APIs used from the hosted app must be exposed via ngrok / Cloudflare Tunnel.",
+    "AWS_S3": "Check the AWS region (e.g. us-east-1) or the full https:// S3 endpoint URL and allow outbound HTTPS on port 443.",
+}
+PREFLIGHT_PERMISSION_HINTS = {
+    "SQLSERVER": "Grant the login db_datareader and VIEW DEFINITION on the target database (or use Windows Auth with the Local Connector Agent).",
+    "POSTGRESQL": "Grant CONNECT on the database, USAGE on the schema and SELECT on its tables to this role.",
+    "MYSQL": "Grant SELECT and SHOW VIEW on the target database to this user.",
+    "ORACLE": "Grant CREATE SESSION and SELECT on the target schema tables (and ALL_TAB_COLUMNS) to this user.",
+    "HIVE": "Match the HiveServer2 auth mode (leave the password blank for NONE / NOSASL; default user: hive).",
+    "SNOWFLAKE": "Use a role with USAGE on the warehouse/database/schema and SELECT on its tables.",
+    "BIGQUERY": "Assign BigQuery Data Viewer (roles/bigquery.dataViewer) + BigQuery Job User (roles/bigquery.jobUser), then upload the Service Account .json or ADC file.",
+    "REST_API": "Match the API's auth: None (Public), Bearer Token, API Key header, or Basic Auth.",
+    "AWS_S3": "Use IAM keys with AmazonS3ReadOnlyAccess, or a full https://s3.<region>.amazonaws.com endpoint with blank keys for public buckets.",
+}
+PREFLIGHT_DATA_HINTS = {
+    "SQLSERVER": "Select a database that contains tables/views (pick one from the detected list).",
+    "POSTGRESQL": "Check the Database Name and Target Schema (default: public) and make sure it contains tables.",
+    "MYSQL": "Select a database that contains tables (pick one from the detected list).",
+    "ORACLE": "Check the Service Name and Schema / Owner and make sure the schema owns tables.",
+    "HIVE": "Create/load tables in the Hive database (Parquet, ORC or delimited Text/CSV).",
+    "SNOWFLAKE": "Check Database and Schema (e.g. PUBLIC) and make sure they contain tables.",
+    "BIGQUERY": "Check the GCP Project ID, Dataset ID and Processing Location, and load at least one table.",
+    "REST_API": "Check the comma-separated endpoint names and set JSON Data Path if records are nested.",
+    "AWS_S3": "Check the bucket name / prefix and upload .csv, .json, .jsonl/.ndjson or .parquet files.",
+}
+PREFLIGHT_TARGET_FIELD = {"ORACLE": "schema_name", "BIGQUERY": "schema_name", "REST_API": "endpoints"}
+
 
 def normalize_engine(value: str | None) -> str:
     aliases = {
@@ -130,6 +178,259 @@ class BaseDatabaseAdapter(ABC):
     @abstractmethod
     def quote_identifier(self, value: str) -> str: ...
 
+    # ------------------------------------------------------------------
+    # Prerequisites & Readiness Agent (automated preflight checks)
+    # ------------------------------------------------------------------
+    def _clone(self, **overrides) -> "BaseDatabaseAdapter":
+        """Transient copy of this adapter pointed at another database/dataset (never persisted)."""
+        fields = {name: getattr(self.source, name, None) for name in (
+            "id", "project_id", "profile_name", "server_name", "database_name", "engine",
+            "port", "schema_name", "username", "credential_ciphertext", "options_json")}
+        fields.update(overrides)
+        return type(self)(MigrationSource(**fields))
+
+    def preflight_endpoint(self) -> tuple[str, int] | None:
+        """Host/port probed by the network check; None means 'probe by connecting'."""
+        host = str(self.source.server_name or "").strip()
+        if not host:
+            return None
+        if "\\" in host:  # SQL Server named instance -> dynamic port, probe by connecting
+            return None
+        if host.count(":") == 1 and not host.startswith("["):
+            host, _, maybe_port = host.partition(":")
+            if maybe_port.isdigit():
+                return host, int(maybe_port)
+        return host, int(self.source.port or DEFAULT_PORTS.get(self.engine, 443))
+
+    def preflight_passwordless(self) -> bool:
+        """True when a connection attempt is worthwhile without asking for a password first."""
+        return bool(self.source.credential_ciphertext)
+
+    def _preflight_objects(self) -> list[tuple[str, str]]:
+        """(schema, name) pairs of migratable objects; tables first."""
+        snapshot = self.discover_catalog()
+        items = sorted(snapshot.get("objects", []), key=lambda o: 0 if o.get("type") == "TABLE" else 1)
+        return [(str(o.get("schema") or ""), str(o.get("name"))) for o in items if o.get("type") in {"TABLE", "VIEW"}]
+
+    def _preflight_target_label(self) -> str:
+        return {"BIGQUERY": "dataset", "AWS_S3": "bucket", "ORACLE": "schema", "REST_API": "endpoint"}.get(self.engine, "database")
+
+    def _preflight_scope_label(self) -> str:
+        if self.engine == "BIGQUERY":
+            return f"dataset {self.source.schema_name or '?'}"
+        if self.engine in {"POSTGRESQL", "SNOWFLAKE", "ORACLE"}:
+            return f"{self.source.database_name or '?'}.{self.source.schema_name or ('public' if self.engine == 'POSTGRESQL' else 'PUBLIC')}"
+        if self.engine == "AWS_S3":
+            return f"s3://{self.source.database_name or '?'}/{self.source.schema_name or ''}"
+        return f"{self._preflight_target_label()} {self.source.database_name or '?'}"
+
+    def _preflight_targets(self) -> list[dict[str, Any]]:
+        """Databases / datasets / buckets the credentials can see (zero-typing target discovery)."""
+        return []
+
+    def _preflight_fix_hint(self, check_id: str, error: Exception | str) -> str:
+        text = str(error).lower()
+        port = self.source.port or DEFAULT_PORTS.get(self.engine, "")
+        network_hint = PREFLIGHT_NETWORK_HINTS.get(self.engine, "Check host and port.").format(port=port)
+        if isinstance(error, ValueError) and ("required" in text or "enter " in text or "specify" in text):
+            return f"{str(error)[:200]} — fill it in (or pick a detected {self._preflight_target_label()}) and click Re-Check."
+        if any(k in text for k in ("no module named", "modulenotfounderror", "im002", "data source name not found", "driver")):
+            return f"A client driver is missing on the machine running the check: {str(error)[:160]}. Install it (see backend/requirements.txt) and click Re-Check."
+        if any(k in text for k in ("timed out", "timeout", "connection refused", "could not connect", "unreachable",
+                                   "name or service not known", "getaddrinfo", "nodename nor servname", "08001",
+                                   "hyt00", "no route", "actively refused", "network-related", "tns:no listener",
+                                   "ora-12541", "could not resolve", "connecterror", "errno 111", "errno 10061")):
+            return network_hint
+        if any(k in text for k in ("password authentication failed", "login failed", "access denied for user",
+                                   "ora-01017", "invalid username", "incorrect username or password", "authentication failed",
+                                   "401", "unauthorized", "invalidaccesskeyid", "signaturedoesnotmatch", "nocredentials",
+                                   "unable to locate credentials", "defaultcredentialserror",
+                                   "could not automatically determine credentials", "invalid_grant", "invalid credentials")):
+            if self.engine == "BIGQUERY":
+                return "Credentials were rejected or not found. Upload a Service Account .json key / application_default_credentials.json, or run `gcloud auth application-default login` on the machine running the backend, then click Re-Check."
+            if self.engine == "AWS_S3":
+                return "AWS credentials were rejected or missing. Enter an Access Key ID + Secret with AmazonS3ReadOnlyAccess, or use a full https://s3.<region>.amazonaws.com endpoint for public buckets."
+            return "The credentials were rejected. Re-enter the username and password, then click Re-Check."
+        if any(k in text for k in ("does not exist", "unknown database", "not found", "nosuchbucket", "cannot open database",
+                                   "ora-12514", "ora-12505", "invalid object name", "404")):
+            return f"The {self._preflight_target_label()} was not found. Pick one of the detected {self._preflight_target_label()}s or correct the name, then click Re-Check."
+        if any(k in text for k in ("permission", "403", "forbidden", "accessdenied", "not authorized", "insufficient privileges",
+                                   "ora-01031", "ora-00942", "access denied")):
+            return PREFLIGHT_PERMISSION_HINTS.get(self.engine, "Grant read permissions and click Re-Check.")
+        if check_id == "network":
+            return network_hint
+        if check_id == "data":
+            return PREFLIGHT_DATA_HINTS.get(self.engine, "Make sure the target contains at least one table.")
+        return PREFLIGHT_PERMISSION_HINTS.get(self.engine, "Check credentials and read permissions, then click Re-Check.")
+
+    @staticmethod
+    def _preflight_item(check_id: str, status: str, detail: str, fix_hint: str | None = None) -> dict[str, Any]:
+        return {"id": check_id, "phase": PREFLIGHT_PHASES[check_id], "title": PREFLIGHT_TITLES[check_id],
+                "status": status, "detail": detail[:500], "fix_hint": fix_hint}
+
+    def _preflight_network(self) -> dict[str, Any]:
+        import socket
+
+        endpoint = self.preflight_endpoint()
+        if endpoint is None:
+            if not str(self.source.server_name or "").strip():
+                return self._preflight_item("network", "FAIL", "Host / endpoint is empty.",
+                                            "Enter the server host (or endpoint URL) and click Re-Check.")
+            try:
+                self.test_connection()
+                return self._preflight_item("network", "PASS", f"Connected to {self.source.server_name}")
+            except Exception as exc:
+                return self._preflight_item("network", "FAIL", f"Could not connect to {self.source.server_name}: {exc}",
+                                            self._preflight_fix_hint("network", exc))
+        host, port = endpoint
+        try:
+            with socket.create_connection((host, port), timeout=4):
+                pass
+            return self._preflight_item("network", "PASS", f"Connected to {host}:{port}")
+        except Exception as exc:
+            return self._preflight_item("network", "FAIL", f"{host}:{port} is not reachable ({exc})",
+                                        PREFLIGHT_NETWORK_HINTS.get(self.engine, "Check host and port.").format(port=port))
+
+    def _preflight_permissions(self) -> dict[str, Any]:
+        try:
+            info = self.test_connection() or {}
+            who = info.get("user") or self.source.username or "current identity"
+            extra = info.get("product_version") or ""
+            return self._preflight_item("permissions", "PASS", f"Authenticated as {who}" + (f" · {extra}"[:120] if extra else ""))
+        except Exception as exc:
+            return self._preflight_item("permissions", "FAIL", f"Authentication / read access failed: {exc}",
+                                        self._preflight_fix_hint("permissions", exc))
+
+    def _preflight_data_and_sample(self, want_data: bool, want_sample: bool) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        scope = self._preflight_scope_label()
+        try:
+            objects = self._preflight_objects()
+            issues = list(getattr(self, "_preflight_data_issues", []) or [])
+        except Exception as exc:
+            if want_data:
+                results.append(self._preflight_item("data", "FAIL", f"Could not list objects in {scope}: {exc}",
+                                                    self._preflight_fix_hint("data", exc)))
+            if want_sample:
+                results.append(self._preflight_item("sample", "PENDING", "Waiting for Data & Objects check to pass."))
+            return results
+        if want_data:
+            if not objects:
+                results.append(self._preflight_item("data", "FAIL", f"No tables, files or records found in {scope}.",
+                                                    PREFLIGHT_DATA_HINTS.get(self.engine)))
+            elif issues:
+                results.append(self._preflight_item("data", "FAIL",
+                                                    f"Found {len(objects)} object(s) in {scope}, but: " + "; ".join(issues)[:300],
+                                                    PREFLIGHT_DATA_HINTS.get(self.engine)))
+            else:
+                noun = {"REST_API": "endpoint", "AWS_S3": "file-backed table"}.get(self.engine, "table")
+                results.append(self._preflight_item("data", "PASS", f"Found {len(objects)} {noun}(s) in {scope}"))
+        if want_sample:
+            if not objects:
+                results.append(self._preflight_item("sample", "PENDING", "Waiting for Data & Objects check to pass."))
+            else:
+                results.append(self._preflight_sample(objects))
+        return results
+
+    def _preflight_sample(self, objects: list[tuple[str, str]]) -> dict[str, Any]:
+        empty: list[str] = []
+        last_error: Exception | None = None
+        for schema, name in objects[:3]:
+            label = f"{schema}.{name}" if schema else name
+            try:
+                table = MigrationObject(schema_name=schema, object_name=name)
+                with self.open_table_cursor(table, [], batch_size=5, max_rows=5) as cursor:
+                    rows = cursor.fetchmany(5)
+                    columns = [str(d[0]) for d in (getattr(cursor, "description", None) or [])]
+            except Exception as exc:
+                last_error = exc
+                continue
+            if not rows:
+                empty.append(label)
+                continue
+            bad_columns: list[str] = []
+            for row in rows:
+                for idx, value in enumerate(tuple(row)):
+                    try:
+                        json.dumps(value, default=str)
+                        if isinstance(value, str) and "\x00" in value:
+                            raise ValueError("NUL byte")
+                    except Exception:
+                        col = columns[idx] if idx < len(columns) else f"column {idx + 1}"
+                        if col not in bad_columns:
+                            bad_columns.append(col)
+            if bad_columns:
+                return self._preflight_item("sample", "FAIL",
+                                            f"Sampled {len(rows)} row(s) from {label}, but values in {', '.join(bad_columns[:5])} cannot be serialized.",
+                                            "Cast or clean those columns (dates / binary / NUL characters) at the source, then click Re-Check.")
+            return self._preflight_item("sample", "PASS", f"Sampled {len(rows)} row(s) from {label} cleanly")
+        if last_error is not None and not empty:
+            return self._preflight_item("sample", "FAIL", f"Dry-run read failed: {last_error}",
+                                        self._preflight_fix_hint("sample", last_error))
+        return self._preflight_item("sample", "FAIL", f"Sampled tables are empty: {', '.join(empty[:3])}.",
+                                    "Load data into the source tables (or pick another database/dataset), then click Re-Check.")
+
+    def _preflight_discover_targets(self) -> tuple[list[dict[str, Any]], str | None]:
+        try:
+            targets = self._preflight_targets()[:PREFLIGHT_TARGET_CAP * 4]
+            field = PREFLIGHT_TARGET_FIELD.get(self.engine, "database_name")
+            return [{"field": field, **t} for t in targets], None
+        except Exception as exc:
+            return [], str(exc)
+
+    def run_preflight_checks(self, phase: str = "full", check_ids: list[str] | None = None) -> dict[str, Any]:
+        """Automated readiness checks. phase='env' (A: reachability + passwordless discovery) or 'full' (A+B)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        phase = "env" if str(phase).lower() in {"env", "a"} else "full"
+        # Network always runs: it is cheap and gates every other check (selective Re-Check keeps it).
+        wanted = [c for c in PREFLIGHT_CHECK_ORDER if not check_ids or c in check_ids or c == "network"]
+        results: dict[str, dict[str, Any]] = {}
+        detected: dict[str, Any] = {}
+
+        network = self._preflight_network()
+        results["network"] = network
+        network_ok = network["status"] == "PASS"
+
+        if phase == "env":
+            if network_ok and self.preflight_passwordless():
+                targets, err = self._preflight_discover_targets()
+                if targets:
+                    detected["available_targets"] = targets
+                    detected["target_count"] = len(targets)
+                    results["permissions"] = self._preflight_item(
+                        "permissions", "PASS", f"Passwordless connection succeeded; found {len(targets)} {self._preflight_target_label()}(s)")
+                elif err:
+                    detected["discovery_error"] = err[:300]
+            for cid in ("data", "permissions", "sample"):
+                results.setdefault(cid, self._preflight_item(cid, "PENDING", "Runs after you enter target details and click Run Agent Check."))
+        elif not network_ok:
+            for cid in ("data", "permissions", "sample"):
+                if cid in wanted:
+                    results[cid] = self._preflight_item(cid, "PENDING", "Waiting for Apps & Network Reachability to pass.")
+        else:
+            want_data, want_sample = "data" in wanted, "sample" in wanted
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                perm_future = pool.submit(self._preflight_permissions) if "permissions" in wanted else None
+                data_future = pool.submit(self._preflight_data_and_sample, want_data, want_sample) if (want_data or want_sample) else None
+                target_future = pool.submit(self._preflight_discover_targets)
+                if perm_future:
+                    results["permissions"] = perm_future.result()
+                if data_future:
+                    for item in data_future.result():
+                        results[item["id"]] = item
+                targets, err = target_future.result()
+            if targets:
+                detected["available_targets"] = targets
+                detected["target_count"] = len(targets)
+            elif err:
+                detected["discovery_error"] = err[:300]
+
+        checks = [results[c] for c in PREFLIGHT_CHECK_ORDER if c in results and (c in wanted or phase == "env")]
+        statuses = {c["status"] for c in checks}
+        overall = "FAIL" if "FAIL" in statuses else ("PASS" if statuses == {"PASS"} and phase == "full" else "PARTIAL")
+        return {"engine": self.engine, "phase": phase, "overall_status": overall, "detected_defaults": detected, "checks": checks}
+
 
 class DBAPIAdapter(BaseDatabaseAdapter):
     placeholder = "%s"
@@ -220,6 +521,59 @@ class SQLServerAdapter(BaseDatabaseAdapter):
     def qualified(self, schema, name):
         return f"{self.quote_identifier(schema)}.{self.quote_identifier(name)}"
 
+    def preflight_passwordless(self):
+        # Windows Trusted auth needs no password at all.
+        return not self.source.username or bool(self.source.credential_ciphertext)
+
+    def _preflight_network(self) -> dict[str, Any]:
+        import socket
+
+        endpoint = self.preflight_endpoint()
+        if endpoint is None:
+            return super()._preflight_network()
+        host, port = endpoint
+        try:
+            with socket.create_connection((host, port), timeout=4):
+                pass
+            return self._preflight_item("network", "PASS", f"Connected to {host}:{port}")
+        except Exception as exc:
+            if host.lower() in {"localhost", "127.0.0.1", "."}:
+                from app.services.discovery import test_sqlserver_connection
+                orig = self.source.server_name
+                for inst in ("localhost\\SQLEXPRESS", "localhost\\SQLEXPRESS01", "(localdb)\\MSSQLLocalDB"):
+                    try:
+                        self.source.server_name = inst
+                        test_sqlserver_connection(self.connection_string())
+                        return self._preflight_item("network", "PASS", f"Connected to {inst} (auto-detected instance)")
+                    except Exception:
+                        continue
+                self.source.server_name = orig
+            return self._preflight_item("network", "FAIL", f"{host}:{port} is not reachable ({exc})",
+                                        PREFLIGHT_NETWORK_HINTS.get(self.engine, "Check host and port.").format(port=port))
+
+    def _preflight_objects(self):
+        with self._cursor() as cursor:
+            cursor.execute("SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+                           "ORDER BY CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 0 ELSE 1 END, TABLE_SCHEMA, TABLE_NAME")
+            return [(str(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+    def _preflight_targets(self):
+        master = self._clone(database_name="master")
+        targets: list[dict[str, Any]] = []
+        with master._cursor() as cursor:
+            cursor.execute("SELECT name FROM sys.databases WHERE database_id > 4 AND state_desc = 'ONLINE' ORDER BY name")
+            names = [str(r[0]) for r in cursor.fetchall()]
+            for idx, name in enumerate(names):
+                count = None
+                if idx < PREFLIGHT_TARGET_CAP:
+                    try:
+                        cursor.execute(f"SELECT COUNT(*) FROM {self.quote_identifier(name)}.INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE'")
+                        count = int(cursor.fetchone()[0])
+                    except Exception:
+                        count = None
+                targets.append({"name": name, "table_count": count})
+        return targets
+
     @contextmanager
     def _cursor(self):
         import pyodbc
@@ -282,6 +636,40 @@ class PostgreSQLAdapter(DBAPIAdapter):
             database, user, version = cursor.fetchone()
         return {"ok": True, "engine": self.engine, "database": database, "user": user, "product_version": version}
 
+    def preflight_passwordless(self):
+        import os
+        from pathlib import Path
+
+        pgpass = os.environ.get("PGPASSFILE") or (Path(os.environ.get("APPDATA", "")) / "postgresql" / "pgpass.conf"
+                                                  if os.name == "nt" else Path.home() / ".pgpass")
+        return bool(self.source.credential_ciphertext) or Path(pgpass).is_file()
+
+    def _preflight_objects(self):
+        schema = self.source.schema_name or "public"
+        with self._cursor() as cursor:
+            cursor.execute("""SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema=%s
+                ORDER BY CASE table_type WHEN 'BASE TABLE' THEN 0 ELSE 1 END, table_name""", (schema,))
+            return [(str(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+    def _preflight_targets(self):
+        root = self._clone(database_name=self.source.database_name or "postgres")
+        with root._cursor() as cursor:
+            cursor.execute("SELECT datname FROM pg_database WHERE datistemplate = false AND datallowconn ORDER BY datname")
+            names = [str(r[0]) for r in cursor.fetchall()]
+        targets: list[dict[str, Any]] = []
+        for idx, name in enumerate(names):
+            count = None
+            if idx < PREFLIGHT_TARGET_CAP:
+                try:
+                    with self._clone(database_name=name)._cursor() as cursor:
+                        cursor.execute("""SELECT COUNT(*) FROM information_schema.tables WHERE table_type='BASE TABLE'
+                            AND table_schema NOT IN ('pg_catalog','information_schema')""")
+                        count = int(cursor.fetchone()[0])
+                except Exception:
+                    count = None
+            targets.append({"name": name, "table_count": count})
+        return targets
+
     def discover_catalog(self):
         schema = self.source.schema_name or "public"
         with self._cursor() as cursor:
@@ -324,6 +712,20 @@ class MySQLAdapter(DBAPIAdapter):
             cursor.execute("SELECT DATABASE(), CURRENT_USER(), VERSION()")
             database, user, version = cursor.fetchone()
         return {"ok": True, "engine": self.engine, "database": database, "user": user, "product_version": version}
+
+    def _preflight_objects(self):
+        with self._cursor() as cursor:
+            cursor.execute("""SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s
+                ORDER BY CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 0 ELSE 1 END, TABLE_NAME""", (self.source.database_name,))
+            return [(str(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+    def _preflight_targets(self):
+        with self._clone(database_name="")._cursor() as cursor:
+            cursor.execute("""SELECT s.SCHEMA_NAME, COUNT(t.TABLE_NAME) FROM information_schema.SCHEMATA s
+                LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME
+                WHERE s.SCHEMA_NAME NOT IN ('information_schema','mysql','performance_schema','sys')
+                GROUP BY s.SCHEMA_NAME ORDER BY s.SCHEMA_NAME""")
+            return [{"name": str(r[0]), "table_count": int(r[1])} for r in cursor.fetchall()]
 
     def discover_catalog(self):
         database = self.source.database_name
@@ -384,6 +786,24 @@ class OracleAdapter(DBAPIAdapter):
             cursor.execute("SELECT SYS_CONTEXT('USERENV','DB_NAME'), USER FROM dual")
             database, user = cursor.fetchone()
         return {"ok": True, "engine": self.engine, "database": database, "user": user, "product_version": "Oracle"}
+
+    def _preflight_objects(self):
+        schema = (self.source.schema_name or self.source.username or "").upper()
+        with self._cursor() as cursor:
+            cursor.execute("""SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER=:schema
+                UNION ALL SELECT OWNER, VIEW_NAME FROM ALL_VIEWS WHERE OWNER=:schema""", {"schema": schema})
+            return [(str(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+    def _preflight_targets(self):
+        with self._cursor() as cursor:
+            try:
+                cursor.execute("""SELECT t.OWNER, COUNT(*) FROM ALL_TABLES t JOIN ALL_USERS u ON u.USERNAME = t.OWNER
+                    WHERE u.ORACLE_MAINTAINED = 'N' GROUP BY t.OWNER ORDER BY t.OWNER""")
+            except Exception:
+                cursor.execute("""SELECT OWNER, COUNT(*) FROM ALL_TABLES WHERE OWNER NOT IN
+                    ('SYS','SYSTEM','OUTLN','XDB','MDSYS','CTXSYS','ORDSYS','DBSNMP','WMSYS','APPQOSSYS','GSMADMIN_INTERNAL','LBACSYS','OJVMSYS','DVSYS','AUDSYS')
+                    GROUP BY OWNER ORDER BY OWNER""")
+            return [{"name": str(r[0]), "table_count": int(r[1])} for r in cursor.fetchall()]
 
     def discover_catalog(self):
         schema = (self.source.schema_name or self.source.username or "").upper()
@@ -456,6 +876,24 @@ class SnowflakeAdapter(DBAPIAdapter):
             "role": role,
             "product_version": f"Snowflake {version}",
         }
+
+    def preflight_endpoint(self):
+        account = self._account_identifier()
+        return (f"{account}.snowflakecomputing.com" if account else "app.snowflake.com", 443)
+
+    def _preflight_objects(self):
+        schema = (self.source.schema_name or "PUBLIC").upper()
+        with self._cursor() as cursor:
+            cursor.execute("""SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = %s AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+                ORDER BY CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 0 ELSE 1 END, TABLE_NAME""", (schema,))
+            return [(str(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+    def _preflight_targets(self):
+        with self._cursor() as cursor:
+            cursor.execute("SHOW DATABASES")
+            rows = self._rows(cursor)
+        return [{"name": str(r.get("name")), "table_count": None} for r in rows if r.get("name")]
 
     def discover_catalog(self):
         schema = (self.source.schema_name or "PUBLIC").upper()
@@ -607,6 +1045,38 @@ class BigQueryAdapter(BaseDatabaseAdapter):
             "user": self.source.username or "service-account",
             "product_version": "Google BigQuery",
         }
+
+    def preflight_endpoint(self):
+        return ("bigquery.googleapis.com", 443)
+
+    def preflight_passwordless(self):
+        # An uploaded key, a configured server key, or Application Default Credentials may all work without a password.
+        return True
+
+    def _preflight_objects(self):
+        project_id, dataset_id = self._project_id(), self._dataset_id()
+        if not project_id or not dataset_id:
+            raise ValueError("Enter the GCP Project ID and BigQuery Dataset ID (or pick a detected dataset)")
+        client = self._client()
+        tables = list(client.list_tables(f"{project_id}.{dataset_id}", max_results=1000))
+        tables.sort(key=lambda t: 0 if str(getattr(t, "table_type", "TABLE")).upper() == "TABLE" else 1)
+        return [(dataset_id, str(t.table_id)) for t in tables]
+
+    def _preflight_targets(self):
+        client = self._client()
+        project_id = self._project_id() or getattr(client, "project", None)
+        if not project_id:
+            raise ValueError("GCP Project ID is required to list datasets")
+        targets: list[dict[str, Any]] = []
+        for idx, ds in enumerate(client.list_datasets(project_id)):
+            count = None
+            if idx < PREFLIGHT_TARGET_CAP:
+                try:
+                    count = len(list(client.list_tables(f"{project_id}.{ds.dataset_id}", max_results=1000)))
+                except Exception:
+                    count = None
+            targets.append({"name": str(ds.dataset_id), "table_count": count, "project_id": project_id})
+        return targets
 
     def count_rows(self, table: MigrationObject) -> int:
         client = self._client()
@@ -763,6 +1233,32 @@ class HiveAdapter(DBAPIAdapter):
             "user": self.source.username or "hive",
             "product_version": f"Apache Hive {version}",
         }
+
+    def preflight_passwordless(self):
+        auth = str(self.options.get("auth_mode") or "NONE").strip().upper()
+        return auth in {"NONE", "NOSASL"} or bool(self.source.credential_ciphertext)
+
+    def _preflight_objects(self):
+        db_name = (self.source.database_name or "default").strip()
+        with self._cursor() as cursor:
+            cursor.execute(f"SHOW TABLES IN {self.quote_identifier(db_name)}")
+            return [(db_name, str(r[0]).strip()) for r in cursor.fetchall() if r and r[0]]
+
+    def _preflight_targets(self):
+        targets: list[dict[str, Any]] = []
+        with self._clone(database_name="default")._cursor() as cursor:
+            cursor.execute("SHOW DATABASES")
+            names = [str(r[0]).strip() for r in cursor.fetchall() if r and r[0]]
+            for idx, name in enumerate(names):
+                count = None
+                if idx < PREFLIGHT_TARGET_CAP:
+                    try:
+                        cursor.execute(f"SHOW TABLES IN {self.quote_identifier(name)}")
+                        count = len(cursor.fetchall())
+                    except Exception:
+                        count = None
+                targets.append({"name": name, "table_count": count})
+        return targets
 
     def discover_catalog(self):
         import re as _re
@@ -1065,6 +1561,78 @@ class RestApiAdapter(BaseDatabaseAdapter):
             "product_version": f"REST API ({len(endpoints) or 1} endpoint(s))",
         }
 
+    def preflight_endpoint(self):
+        from urllib.parse import urlparse
+
+        try:
+            parsed = urlparse(self._base_url())
+        except ValueError:
+            return None
+        if not parsed.hostname:
+            return None
+        return parsed.hostname, int(parsed.port or (443 if parsed.scheme == "https" else 80))
+
+    def preflight_passwordless(self):
+        return str(self.options.get("auth_mode") or "NONE").strip().upper() == "NONE" or bool(self.source.credential_ciphertext)
+
+    def _preflight_objects(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        endpoints = self._endpoints()
+        if not endpoints:
+            raise ValueError("Enter at least one comma-separated endpoint (e.g. customers, orders)")
+        issues: list[str] = []
+        found: list[tuple[str, str]] = []
+
+        def probe(ep: str):
+            try:
+                rows, _ = self._fetch_endpoint_rows(ep, max_rows=1)
+                return ep, rows, None
+            except Exception as exc:
+                return ep, [], exc
+
+        with ThreadPoolExecutor(max_workers=min(8, len(endpoints))) as pool:
+            for ep, rows, exc in pool.map(probe, endpoints[:20]):
+                if exc is not None:
+                    issues.append(f"{ep}: {str(exc)[:120]}")
+                elif not rows:
+                    issues.append(f"{ep}: returned no JSON records (set JSON Data Path if nested)")
+                else:
+                    found.append((self.source.database_name or "api", ep))
+        self._preflight_data_issues = issues
+        return found
+
+    def _preflight_targets(self):
+        """Suggest endpoints from /openapi.json (or the API root) when the API describes itself."""
+        base = self._base_url()
+        suggestions: list[str] = []
+        with self._http_client(timeout=6.0) as client:
+            for path in ("openapi.json", "swagger.json", ""):
+                try:
+                    resp = client.get(f"{base}/{path}" if path else base, headers=self._headers())
+                    if resp.status_code >= 400:
+                        continue
+                    payload = resp.json()
+                except Exception:
+                    continue
+                if isinstance(payload, dict) and isinstance(payload.get("paths"), dict):
+                    for p, ops in payload["paths"].items():
+                        if "{" in p or not isinstance(ops, dict) or "get" not in ops:
+                            continue
+                        seg = p.strip("/").split("/")[0]
+                        if seg and seg not in suggestions:
+                            suggestions.append(seg)
+                    break
+                if path == "" and isinstance(payload, dict):
+                    for key, val in payload.items():
+                        if isinstance(val, str) and val.startswith(("http://", "https://", "/")):
+                            seg = val.rstrip("/").split("/")[-1]
+                            if seg and seg not in suggestions:
+                                suggestions.append(seg)
+                        elif isinstance(val, list) and val and isinstance(val[0], dict) and key not in suggestions:
+                            suggestions.append(key)
+        return [{"name": s, "table_count": None} for s in suggestions[:50]]
+
     def count_rows(self, table: MigrationObject) -> int:
         rows, total_hint = self._fetch_endpoint_rows(table.object_name)
         return total_hint if total_hint is not None else len(rows)
@@ -1341,6 +1909,33 @@ class AwsS3Adapter(BaseDatabaseAdapter):
             "user": self.source.username or "iam-or-public",
             "product_version": "Amazon S3 (Free Tier Compatible)",
         }
+
+    def preflight_endpoint(self):
+        from urllib.parse import urlparse
+
+        cfg = get_settings()
+        srv = (self.source.server_name or cfg.aws_region or "us-east-1").strip()
+        if srv.startswith(("http://", "https://")):
+            parsed = urlparse(srv)
+            return (parsed.hostname, int(parsed.port or (443 if parsed.scheme == "https" else 80))) if parsed.hostname else None
+        return f"s3.{srv}.amazonaws.com", 443
+
+    def preflight_passwordless(self):
+        srv = str(self.source.server_name or "").strip()
+        return srv.startswith(("http://", "https://")) or bool(self.source.username and self.source.credential_ciphertext)
+
+    def _preflight_objects(self):
+        bucket = self._bucket()
+        seen: list[tuple[str, str]] = []
+        for item in self._list_data_objects():
+            key = (bucket, item["table"])
+            if key not in seen:
+                seen.append(key)
+        return seen
+
+    def _preflight_targets(self):
+        resp = self._client().list_buckets()
+        return [{"name": str(b.get("Name")), "table_count": None} for b in resp.get("Buckets", []) if b.get("Name")]
 
     def _find_table_objects(self, table_name: str) -> list[dict[str, str]]:
         matches = [o for o in self._list_data_objects() if o["table"].lower() == table_name.lower()]

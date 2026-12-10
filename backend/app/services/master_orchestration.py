@@ -219,7 +219,7 @@ def _full_environment_scope(prompt: str) -> bool:
 def _source_for_prompt(db: Session, project_id: str, prompt: str) -> MigrationSource | None:
     sources = list(
         db.scalars(
-            select(MigrationSource).where(MigrationSource.project_id == project_id)
+            select(MigrationSource).where(MigrationSource.project_id == project_id, MigrationSource.status != "DRAFT")
         ).all()
     )
     normalized = prompt.lower()

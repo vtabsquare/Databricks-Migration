@@ -1,7 +1,9 @@
 """Universal Local Connector Agent for Databricks Migration AI Studio.
 Runs on the customer network. No inbound listener, open ports, or public IP needed.
 Connects outward over HTTPS to Migration AI Studio.
-Supports: SQL Server, MySQL, PostgreSQL, Oracle.
+Supports: SQL Server, MySQL, PostgreSQL, Oracle, Hive.
+Universal mode (CONNECTOR_SOURCE=project:<id>): one agent per project serves preflight checks,
+discovery and extraction for every local source, with no per-source agent.env.
 """
 from __future__ import annotations
 
@@ -1242,6 +1244,9 @@ class UniversalLocalAgent:
     def handle(self, task: dict[str, Any]) -> dict[str, Any]:
         op = task["operation"]
         data = task.get("payload", {})
+        if op == "preflight":
+            # Prerequisites & Readiness Agent: runs against the task's own (draft) connection details.
+            return run_agent_preflight(task)
         if op not in {"test", "discover", "count", "open", "fetch", "close", "stage_and_upload"}:
             raise ValueError("Unsupported operation")
         configured_db = getattr(self, "configured_database", self.database)
@@ -1763,6 +1768,492 @@ class UniversalLocalAgent:
         }
 
 
+# ===========================================================================
+# Prerequisites & Readiness Agent: PREFLIGHT_CHECK tasks (run on the client machine)
+# Keep the check vocabulary in sync with backend/app/services/source_adapters.py.
+# ===========================================================================
+AGENT_DB_ENGINES = {"SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "HIVE"}
+PREFLIGHT_ORDER = ("network", "data", "permissions", "sample")
+PREFLIGHT_TITLES = {
+    "network": "Apps & Network Reachability",
+    "data": "Data & Objects Present",
+    "permissions": "Auth & Read Permissions",
+    "sample": "Dry-Run Sample Read",
+}
+PREFLIGHT_PHASE = {"network": "A", "data": "B", "permissions": "B", "sample": "B"}
+PREFLIGHT_DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "HIVE": 10000, "BIGQUERY": 443}
+PREFLIGHT_NETWORK_HINTS = {
+    "SQLSERVER": "Start the SQL Server service and enable TCP/IP on port {port} (SQL Server Configuration Manager).",
+    "POSTGRESQL": "Start PostgreSQL and make sure it listens on port {port} (listen_addresses / pg_hba.conf).",
+    "MYSQL": "Start MySQL and make sure it listens on port {port} (bind-address).",
+    "ORACLE": "Start the Oracle listener (lsnrctl start) and confirm port {port} is reachable.",
+    "HIVE": "Start HiveServer2 (e.g. `docker start hive4`) and confirm Thrift port {port} is published.",
+    "BIGQUERY": "Allow outbound HTTPS to bigquery.googleapis.com:443 from this machine.",
+}
+PREFLIGHT_PERMISSION_HINTS = {
+    "SQLSERVER": "Grant the login db_datareader and VIEW DEFINITION on the target database (or use Windows Auth).",
+    "POSTGRESQL": "Grant CONNECT on the database, USAGE on the schema and SELECT on its tables to this role.",
+    "MYSQL": "Grant SELECT and SHOW VIEW on the target database to this user.",
+    "ORACLE": "Grant CREATE SESSION and SELECT on the target schema tables (and ALL_TAB_COLUMNS) to this user.",
+    "HIVE": "Match the HiveServer2 auth mode (leave the password blank for NONE / NOSASL; default user: hive).",
+}
+PREFLIGHT_DATA_HINTS = {
+    "SQLSERVER": "Select a database that contains tables/views (pick one from the detected list).",
+    "POSTGRESQL": "Check the Database Name and Target Schema (default: public) and make sure it contains tables.",
+    "MYSQL": "Select a database that contains tables (pick one from the detected list).",
+    "ORACLE": "Check the Service Name and Schema / Owner and make sure the schema owns tables.",
+    "HIVE": "Create/load tables in the Hive database (Parquet, ORC or delimited Text/CSV).",
+}
+_PF_SECRET_KEYS = re.compile(r"^(password|passwd|pwd|secret|client_secret|token|access_token|refresh_token|id_token|private_key|private_key_id|credentials?|credential_upload|api_key|secret_access_key|aws_secret_access_key)$", re.I)
+
+
+def _pf_item(cid: str, status: str, detail: str, hint: str | None = None) -> dict[str, Any]:
+    return {"id": cid, "phase": PREFLIGHT_PHASE[cid], "title": PREFLIGHT_TITLES[cid], "status": status,
+            "detail": str(detail)[:500], "fix_hint": hint}
+
+
+def _pf_scrub(value: Any, secrets_list: list[str]) -> Any:
+    known = [s for s in secrets_list if s and len(s) >= 4]
+    if isinstance(value, dict):
+        return {k: _pf_scrub(v, secrets_list) for k, v in value.items() if not _PF_SECRET_KEYS.search(str(k))}
+    if isinstance(value, list):
+        return [_pf_scrub(v, secrets_list) for v in value]
+    if isinstance(value, str):
+        for s in known:
+            value = value.replace(s, "********")
+        return re.sub(r"(?i)(pwd|password)=([^;\s]+)", r"\1=********", value)
+    return value
+
+
+def _pf_hint(engine: str, cid: str, error: Exception | str, port: Any) -> str:
+    text = str(error).lower()
+    net = PREFLIGHT_NETWORK_HINTS.get(engine, "Check host and port.").format(port=port)
+    if any(k in text for k in ("module missing", "no module named", "im002", "data source name not found")):
+        return f"A client driver is missing on this machine: {str(error)[:160]}"
+    if any(k in text for k in ("timed out", "timeout", "refused", "could not connect", "unreachable", "08001", "hyt00",
+                               "network-related", "ora-12541", "getaddrinfo", "no route", "errno 111", "10061")):
+        return net
+    if any(k in text for k in ("password authentication failed", "login failed", "access denied for user", "ora-01017",
+                               "authentication failed", "invalid username")):
+        return "The credentials were rejected. Re-enter the username and password, then click Re-Check."
+    if any(k in text for k in ("does not exist", "unknown database", "cannot open database", "ora-12514", "ora-12505", "not found")):
+        return "The database / schema was not found. Pick one of the detected databases or correct the name, then click Re-Check."
+    if any(k in text for k in ("permission", "denied", "insufficient privileges", "ora-01031", "ora-00942")):
+        return PREFLIGHT_PERMISSION_HINTS.get(engine, "Grant read permissions and click Re-Check.")
+    if cid == "network":
+        return net
+    if cid == "data":
+        return PREFLIGHT_DATA_HINTS.get(engine, "Make sure the target contains at least one table.")
+    return PREFLIGHT_PERMISSION_HINTS.get(engine, "Check credentials and read permissions, then click Re-Check.")
+
+
+def _pf_port_open(host: str, port: int, timeout: float = 4.0) -> tuple[bool, str]:
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True, ""
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _pf_home() -> Path:
+    return Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or Path.home())
+
+
+def _pf_gcloud_adc() -> Path | None:
+    candidates = []
+    if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+        candidates.append(Path(os.environ["GOOGLE_APPLICATION_CREDENTIALS"]))
+    if os.environ.get("APPDATA"):
+        candidates.append(Path(os.environ["APPDATA"]) / "gcloud" / "application_default_credentials.json")
+    candidates.append(_pf_home() / ".config" / "gcloud" / "application_default_credentials.json")
+    return next((p for p in candidates if p.is_file()), None)
+
+
+def detect_local_config(engine: str) -> dict[str, Any] | None:
+    """Consent-first discovery: returns only non-secret auto-fill fields (mirrors backend source_preflight)."""
+    import configparser
+
+    engine = normalize_engine(engine)
+    home = _pf_home()
+    try:
+        if engine == "BIGQUERY":
+            path = _pf_gcloud_adc()
+            if not path:
+                return None
+            info = json.loads(path.read_text(encoding="utf-8"))
+            fields = {}
+            if info.get("quota_project_id") or info.get("project_id"):
+                fields["database_name"] = info.get("quota_project_id") or info.get("project_id")
+            if info.get("client_email"):
+                fields["username"] = info["client_email"]
+            return {"engine": engine, "source_file": path.name, "kind": "gcloud ADC", "fields": fields, "credential_available": True,
+                    "message": f"Local configuration detected for BigQuery ({path.name}) on the agent machine. Allow Migration AI Studio to import it (encrypted) and auto-fill the GCP Project ID?"}
+        if engine == "ORACLE":
+            for d in filter(None, [os.environ.get("TNS_ADMIN"),
+                                   str(Path(os.environ["ORACLE_HOME"]) / "network" / "admin") if os.environ.get("ORACLE_HOME") else None]):
+                tns = Path(d) / "tnsnames.ora"
+                if not tns.is_file():
+                    continue
+                text = tns.read_text(encoding="utf-8", errors="ignore")
+                fields: dict[str, Any] = {}
+                for pattern, key in ((r"HOST\s*=\s*([^\s)]+)", "server_name"), (r"PORT\s*=\s*(\d+)", "port"),
+                                     (r"SERVICE_NAME\s*=\s*([^\s)]+)", "service_name"), (r"\bSID\s*=\s*([^\s)]+)", "sid")):
+                    m = re.search(pattern, text, re.I)
+                    if m:
+                        fields[key] = int(m.group(1)) if key == "port" else m.group(1)
+                if fields:
+                    fields["oracle_connection_type"] = "SID" if "sid" in fields and "service_name" not in fields else "SERVICE"
+                    return {"engine": engine, "source_file": "tnsnames.ora", "kind": "Oracle Net config", "fields": fields,
+                            "credential_available": (Path(d) / "cwallet.sso").is_file(),
+                            "message": "Local configuration detected for Oracle (tnsnames.ora). Allow Migration AI Studio to auto-fill Host, Port and Service Name?"}
+            return None
+        if engine == "POSTGRESQL":
+            pgpass = Path(os.environ.get("PGPASSFILE") or ((Path(os.environ.get("APPDATA", "")) / "postgresql" / "pgpass.conf") if os.name == "nt" else home / ".pgpass"))
+            if pgpass.is_file():
+                for line in pgpass.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    parts = line.split(":")
+                    if line.strip() and not line.startswith("#") and len(parts) >= 5:
+                        fields = {"server_name": parts[0] if parts[0] != "*" else "localhost"}
+                        if parts[1].isdigit():
+                            fields["port"] = int(parts[1])
+                        if parts[2] not in ("*", ""):
+                            fields["database_name"] = parts[2]
+                        if parts[3] not in ("*", ""):
+                            fields["username"] = parts[3]
+                        return {"engine": engine, "source_file": pgpass.name, "kind": "PostgreSQL password file", "fields": fields,
+                                "credential_available": True,
+                                "message": f"Local configuration detected for PostgreSQL ({pgpass.name}). Allow Migration AI Studio to auto-fill Host, Port, Database and Username?"}
+        if engine == "MYSQL":
+            cnf = home / ".my.cnf"
+            if cnf.is_file():
+                parser = configparser.ConfigParser(allow_no_value=True, strict=False)
+                parser.read(cnf)
+                if parser.has_section("client"):
+                    fields = {}
+                    if parser.get("client", "host", fallback=None):
+                        fields["server_name"] = parser.get("client", "host")
+                    if (parser.get("client", "port", fallback="") or "").isdigit():
+                        fields["port"] = int(parser.get("client", "port"))
+                    if parser.get("client", "user", fallback=None):
+                        fields["username"] = parser.get("client", "user")
+                    if fields:
+                        return {"engine": engine, "source_file": cnf.name, "kind": "MySQL option file", "fields": fields,
+                                "credential_available": False,
+                                "message": "Local configuration detected for MySQL (.my.cnf). Allow Migration AI Studio to auto-fill Host, Port and User?"}
+        port = PREFLIGHT_DEFAULT_PORTS.get(engine)
+        if engine in AGENT_DB_ENGINES and port and _pf_port_open("127.0.0.1", port, 0.6)[0]:
+            fields = {"server_name": "localhost", "port": port}
+            if engine == "SQLSERVER":
+                fields["auth_mode"] = "WINDOWS"
+            if engine == "HIVE":
+                fields.update({"username": "hive", "auth_mode": "NONE"})
+            return {"engine": engine, "source_file": f"localhost:{port}", "kind": "Running local instance", "fields": fields,
+                    "credential_available": engine in {"SQLSERVER", "HIVE"},
+                    "message": f"A {engine.title()} server is listening on localhost:{port} on the agent machine. Allow Migration AI Studio to auto-fill the connection and discover databases?"}
+    except Exception:
+        return None
+    return None
+
+
+def _pf_agent(conn: dict[str, Any], source_id: str, database: str | None = None) -> "UniversalLocalAgent":
+    options = conn.get("options") or {}
+    engine = normalize_engine(conn.get("engine"))
+    db_name = conn.get("database") if database is None else database
+    if engine == "ORACLE" and database is None:
+        db_name = options.get("service_name") or options.get("sid") or db_name
+    return UniversalLocalAgent(
+        source_id=source_id, engine=engine, server=str(conn.get("server") or "localhost"),
+        port=int(conn["port"]) if str(conn.get("port") or "").isdigit() else None, database=db_name or "",
+        schema=conn.get("schema"), username=conn.get("username") or None, password=conn.get("password") or None,
+        driver=options.get("driver"), trust_cert=True,
+    )
+
+
+def _pf_rows(agent: "UniversalLocalAgent", sql: str, params: tuple | dict | None = None) -> list[tuple]:
+    conn = agent.connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, params) if params else cur.execute(sql)
+        return [tuple(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _pf_tables(agent: "UniversalLocalAgent") -> list[tuple[str, str]]:
+    eng = agent.engine
+    if eng == "SQLSERVER":
+        return [(str(r[0]), str(r[1])) for r in _pf_rows(agent, "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES ORDER BY CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 0 ELSE 1 END, TABLE_SCHEMA, TABLE_NAME")]
+    if eng == "MYSQL":
+        return [(str(r[0]), str(r[1])) for r in _pf_rows(agent, "SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s ORDER BY TABLE_NAME", (agent.database,))]
+    if eng == "POSTGRESQL":
+        return [(str(r[0]), str(r[1])) for r in _pf_rows(agent, "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema=%s ORDER BY table_name", (agent.schema or "public",))]
+    if eng == "ORACLE":
+        owner = str(agent.schema or agent.username or "").upper()
+        return [(str(r[0]), str(r[1])) for r in _pf_rows(agent, "SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER = :1 ORDER BY TABLE_NAME", (owner,))]
+    if eng == "HIVE":
+        db_name = agent.database or "default"
+        return [(db_name, str(r[0])) for r in _pf_rows(agent, f"SHOW TABLES IN {quote_identifier(db_name, 'HIVE')}") if r and r[0]]
+    return []
+
+
+def _pf_sample(agent: "UniversalLocalAgent", schema: str, table: str) -> list[tuple]:
+    eng = agent.engine
+    name = qualified_table(schema, table, eng)
+    if eng == "SQLSERVER":
+        sql = f"SELECT TOP 5 * FROM {name}"
+    elif eng == "ORACLE":
+        sql = f"SELECT * FROM {name} FETCH FIRST 5 ROWS ONLY"
+    else:
+        sql = f"SELECT * FROM {name} LIMIT 5"
+    return _pf_rows(agent, sql)
+
+
+def _pf_targets(conn: dict[str, Any], source_id: str) -> list[dict[str, Any]]:
+    eng = normalize_engine(conn.get("engine"))
+    cap = 25
+    if eng == "SQLSERVER":
+        root = _pf_agent(conn, source_id, database="master")
+        names = [str(r[0]) for r in _pf_rows(root, "SELECT name FROM sys.databases WHERE database_id > 4 AND state_desc = 'ONLINE' ORDER BY name")]
+        out = []
+        for i, n in enumerate(names):
+            count = None
+            if i < cap:
+                try:
+                    count = int(_pf_rows(root, f"SELECT COUNT(*) FROM {quote_identifier(n)}.INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE='BASE TABLE'")[0][0])
+                except Exception:
+                    count = None
+            out.append({"name": n, "table_count": count, "field": "database_name"})
+        return out
+    if eng == "MYSQL":
+        root = _pf_agent(conn, source_id, database="")
+        rows = _pf_rows(root, """SELECT s.SCHEMA_NAME, COUNT(t.TABLE_NAME) FROM information_schema.SCHEMATA s
+            LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME
+            WHERE s.SCHEMA_NAME NOT IN ('information_schema','mysql','performance_schema','sys')
+            GROUP BY s.SCHEMA_NAME ORDER BY s.SCHEMA_NAME""")
+        return [{"name": str(r[0]), "table_count": int(r[1]), "field": "database_name"} for r in rows]
+    if eng == "POSTGRESQL":
+        root = _pf_agent(conn, source_id, database=conn.get("database") or "postgres")
+        names = [str(r[0]) for r in _pf_rows(root, "SELECT datname FROM pg_database WHERE datistemplate = false AND datallowconn ORDER BY datname")]
+        out = []
+        for i, n in enumerate(names):
+            count = None
+            if i < cap:
+                try:
+                    count = int(_pf_rows(_pf_agent(conn, source_id, database=n), "SELECT COUNT(*) FROM information_schema.tables WHERE table_type='BASE TABLE' AND table_schema NOT IN ('pg_catalog','information_schema')")[0][0])
+                except Exception:
+                    count = None
+            out.append({"name": n, "table_count": count, "field": "database_name"})
+        return out
+    if eng == "ORACLE":
+        agent = _pf_agent(conn, source_id)
+        try:
+            rows = _pf_rows(agent, "SELECT t.OWNER, COUNT(*) FROM ALL_TABLES t JOIN ALL_USERS u ON u.USERNAME = t.OWNER WHERE u.ORACLE_MAINTAINED = 'N' GROUP BY t.OWNER ORDER BY t.OWNER")
+        except Exception:
+            rows = _pf_rows(agent, "SELECT OWNER, COUNT(*) FROM ALL_TABLES WHERE OWNER NOT IN ('SYS','SYSTEM','OUTLN','XDB','MDSYS','CTXSYS','DBSNMP','WMSYS','APPQOSSYS','LBACSYS','AUDSYS') GROUP BY OWNER ORDER BY OWNER")
+        return [{"name": str(r[0]), "table_count": int(r[1]), "field": "schema_name"} for r in rows]
+    if eng == "HIVE":
+        root = _pf_agent(conn, source_id, database="default")
+        names = [str(r[0]).strip() for r in _pf_rows(root, "SHOW DATABASES") if r and r[0]]
+        out = []
+        for i, n in enumerate(names):
+            count = None
+            if i < cap:
+                try:
+                    count = len(_pf_rows(root, f"SHOW TABLES IN {quote_identifier(n, 'HIVE')}"))
+                except Exception:
+                    count = None
+            out.append({"name": n, "table_count": count, "field": "database_name"})
+        return out
+    return []
+
+
+def run_agent_preflight(task: dict[str, Any]) -> dict[str, Any]:
+    """Execute a PREFLIGHT_CHECK on this machine and return sanitized PASS / FAIL / PENDING checks."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    payload = task.get("payload") or {}
+    conn = dict(task.get("connection") or {
+        "engine": task.get("engine"), "server": task.get("server"), "port": task.get("port"),
+        "database": task.get("database"), "schema": task.get("schema"), "username": "", "password": "", "options": {}})
+    engine = normalize_engine(conn.get("engine"))
+    phase = "env" if str(payload.get("phase", "full")).lower() in {"env", "a"} else "full"
+    check_ids = payload.get("check_ids") or None
+    source_id = str(task.get("source_id") or "PREFLIGHT")
+    secrets_list = [str(conn.get("password") or "")]
+    result: dict[str, Any] = {"engine": engine, "phase": phase, "executed_by": "local-agent", "detected_defaults": {}}
+
+    local = detect_local_config(engine)
+    result["local_config"] = local
+    if payload.get("use_local_config") and local:
+        options = dict(conn.get("options") or {})
+        for key, value in (local.get("fields") or {}).items():
+            target = {"server_name": "server", "database_name": "database", "schema_name": "schema"}.get(key, key)
+            if target in {"server", "port", "database", "schema", "username"}:
+                if not conn.get(target) or (target == "server" and str(conn.get(target)).lower() in {"", "localhost"}):
+                    conn[target] = value
+            elif not options.get(key):
+                options[key] = value
+        conn["options"] = options
+        result["detected_defaults"]["auto_filled"] = local.get("fields", {})
+
+    checks: dict[str, dict[str, Any]] = {}
+    port = int(conn.get("port") or PREFLIGHT_DEFAULT_PORTS.get(engine, 443))
+
+    if engine == "BIGQUERY":
+        ok, err = _pf_port_open("bigquery.googleapis.com", 443)
+        checks["network"] = _pf_item("network", "PASS" if ok else "FAIL",
+                                     "Connected to bigquery.googleapis.com:443 from the agent machine" if ok else f"bigquery.googleapis.com:443 unreachable ({err})",
+                                     None if ok else PREFLIGHT_NETWORK_HINTS["BIGQUERY"])
+        if payload.get("import_credential"):
+            adc = _pf_gcloud_adc()
+            if adc:
+                result["credential_upload"] = adc.read_text(encoding="utf-8")
+                result["detected_defaults"]["credential_source"] = adc.name
+        for cid in ("data", "permissions", "sample"):
+            checks[cid] = _pf_item(cid, "PENDING", "Runs on Studio after the key is imported (click Allow) or uploaded.")
+    elif engine not in AGENT_DB_ENGINES:
+        checks["network"] = _pf_item("network", "FAIL", f"{engine} checks are not run by the local agent.", "Run this check from Studio directly.")
+    else:
+        server = str(conn.get("server") or "").strip()
+        if not server:
+            checks["network"] = _pf_item("network", "FAIL", "Host is empty.", "Enter the server host and click Re-Check.")
+        elif engine == "SQLSERVER" and "\\" in server:
+            try:
+                _pf_agent(conn, source_id).connect().close()
+                checks["network"] = _pf_item("network", "PASS", f"Connected to {server} from the agent machine")
+            except Exception as exc:
+                checks["network"] = _pf_item("network", "FAIL", f"Could not connect to {server}: {exc}", _pf_hint(engine, "network", exc, port))
+        else:
+            ok, err = _pf_port_open(server, port)
+            if not ok and engine == "SQLSERVER" and server.lower() in {"localhost", "127.0.0.1", "."}:
+                for inst in ("localhost\\SQLEXPRESS", "localhost\\SQLEXPRESS01", "(localdb)\\MSSQLLocalDB"):
+                    try:
+                        probe_conn = {**conn, "server": inst}
+                        _pf_agent(probe_conn, source_id).connect().close()
+                        conn["server"] = inst
+                        server = inst
+                        ok = True
+                        auto = dict(result["detected_defaults"].get("auto_filled") or {})
+                        auto["server_name"] = inst
+                        result["detected_defaults"]["auto_filled"] = auto
+                        break
+                    except Exception:
+                        continue
+            checks["network"] = _pf_item("network", "PASS" if ok else "FAIL",
+                                         f"Connected to {server} (auto-detected instance)" if ok and "\\" in server else (f"{server}:{port} is listening (checked from the agent machine)" if ok else f"{server}:{port} is not reachable from the agent machine ({err})"),
+                                         None if ok else PREFLIGHT_NETWORK_HINTS[engine].format(port=port))
+        network_ok = checks["network"]["status"] == "PASS"
+        passwordless = bool(conn.get("password")) or (engine == "SQLSERVER" and not conn.get("username")) or \
+            (engine == "HIVE" and str((conn.get("options") or {}).get("auth_mode") or "NONE").upper() in {"NONE", "NOSASL"}) or \
+            (engine == "POSTGRESQL" and bool(local and local.get("credential_available")))
+
+        def do_targets():
+            try:
+                return _pf_targets(conn, source_id), None
+            except Exception as exc:
+                return [], str(exc)
+
+        if phase == "env":
+            if network_ok and passwordless:
+                targets, err = do_targets()
+                if targets:
+                    result["detected_defaults"].update({"available_targets": targets, "target_count": len(targets)})
+                    checks["permissions"] = _pf_item("permissions", "PASS", f"Passwordless connection succeeded; found {len(targets)} database(s)")
+                elif err:
+                    result["detected_defaults"]["discovery_error"] = err[:300]
+            for cid in ("data", "permissions", "sample"):
+                checks.setdefault(cid, _pf_item(cid, "PENDING", "Runs after you enter target details and click Run Agent Check."))
+        elif not network_ok:
+            for cid in ("data", "permissions", "sample"):
+                checks[cid] = _pf_item(cid, "PENDING", "Waiting for Apps & Network Reachability to pass.")
+        else:
+            agent = _pf_agent(conn, source_id)
+
+            def do_permissions():
+                try:
+                    agent.handle({"operation": "test", "payload": {}, "source_id": source_id, "engine": engine})
+                    return _pf_item("permissions", "PASS", f"Authenticated as {conn.get('username') or 'current Windows / default user'} on the agent machine")
+                except Exception as exc:
+                    return _pf_item("permissions", "FAIL", f"Authentication / read access failed: {exc}", _pf_hint(engine, "permissions", exc, port))
+
+            def do_data_and_sample():
+                out = []
+                try:
+                    tables = _pf_tables(_pf_agent(conn, source_id))
+                except Exception as exc:
+                    return [_pf_item("data", "FAIL", f"Could not list tables: {exc}", _pf_hint(engine, "data", exc, port)),
+                            _pf_item("sample", "PENDING", "Waiting for Data & Objects check to pass.")]
+                scope = f"{conn.get('database') or ''}{('.' + str(conn.get('schema'))) if conn.get('schema') else ''}" or "the target"
+                if not tables:
+                    return [_pf_item("data", "FAIL", f"No tables found in {scope}.", PREFLIGHT_DATA_HINTS[engine]),
+                            _pf_item("sample", "PENDING", "Waiting for Data & Objects check to pass.")]
+                out.append(_pf_item("data", "PASS", f"Found {len(tables)} table(s) in {scope}"))
+                empty, last_err = [], None
+                for schema, table in tables[:3]:
+                    try:
+                        rows = _pf_sample(_pf_agent(conn, source_id), schema, table)
+                    except Exception as exc:
+                        last_err = exc
+                        continue
+                    if rows:
+                        try:
+                            json.dumps([[encode_value(v) for v in r] for r in rows], default=str)
+                            out.append(_pf_item("sample", "PASS", f"Sampled {len(rows)} row(s) from {schema}.{table} cleanly"))
+                        except Exception as exc:
+                            out.append(_pf_item("sample", "FAIL", f"Sampled rows from {schema}.{table} cannot be serialized: {exc}",
+                                                "Cast or clean those columns (dates / binary) at the source, then click Re-Check."))
+                        return out
+                    empty.append(f"{schema}.{table}")
+                if last_err is not None and not empty:
+                    out.append(_pf_item("sample", "FAIL", f"Dry-run read failed: {last_err}", _pf_hint(engine, "sample", last_err, port)))
+                else:
+                    out.append(_pf_item("sample", "FAIL", f"Sampled tables are empty: {', '.join(empty)}.",
+                                        "Load data into the source tables (or pick another database), then click Re-Check."))
+                return out
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                f_perm = pool.submit(do_permissions)
+                f_data = pool.submit(do_data_and_sample)
+                f_targets = pool.submit(do_targets)
+                checks["permissions"] = f_perm.result()
+                for item in f_data.result():
+                    checks[item["id"]] = item
+                targets, err = f_targets.result()
+            if targets:
+                result["detected_defaults"].update({"available_targets": targets, "target_count": len(targets)})
+            elif err:
+                result["detected_defaults"]["discovery_error"] = err[:300]
+
+    wanted = [c for c in PREFLIGHT_ORDER if not check_ids or c in check_ids or c == "network" or phase == "env"]
+    ordered = [checks[c] for c in PREFLIGHT_ORDER if c in checks and c in wanted]
+    statuses = {c["status"] for c in ordered}
+    result["checks"] = ordered
+    result["overall_status"] = "FAIL" if "FAIL" in statuses else ("PASS" if statuses == {"PASS"} and phase == "full" else "PARTIAL")
+    upload = result.pop("credential_upload", None)
+    clean = _pf_scrub(result, secrets_list)
+    if upload:
+        clean["credential_upload"] = upload  # encrypted by Studio on receipt; never stored in task results
+    return clean
+
+
+def resolve_task_agent(default_agent: "UniversalLocalAgent", task: dict[str, Any],
+                       cache: dict[str, tuple[str, "UniversalLocalAgent"]]) -> "UniversalLocalAgent":
+    """Universal mode: tasks carry their source's connection, so one agent serves every source of the project."""
+    conn = task.get("connection")
+    if not conn or task.get("operation") == "preflight":
+        return default_agent
+    key = str(task.get("source_id") or "")
+    fingerprint = hashlib.sha256(json.dumps(conn, sort_keys=True, default=str).encode()).hexdigest()
+    entry = cache.get(key)
+    if entry and entry[0] == fingerprint:
+        return entry[1]
+    if entry:
+        entry[1].cleanup(all_streams=True)
+    sub_agent = _pf_agent(conn, key)
+    cache[key] = (fingerprint, sub_agent)
+    return sub_agent
+
+
 def validate_url(url: str) -> str:
     parts = urlsplit(url)
     hostname = (parts.hostname or "").lower()
@@ -1901,130 +2392,146 @@ def main():
     studio_port = studio_info.get("port")
     studio_schema = studio_info.get("schema_name")
 
-    # 2. Check if local configuration file belongs to a different source
-    env_source = file_cfg.get("CONNECTOR_SOURCE") or file_cfg.get("CONNECTOR_SOURCE_ID")
-    source_mismatch = bool(env_source and env_source != source)
-    if source_mismatch:
-        print(f"\n[Notice] Local configuration ({config_path.name if config_path else 'agent.env'}) belongs to source '{env_source}'.")
-        print(f"         Syncing official configuration from Studio for active source '{source}'.\n")
-
-    # 3. Resolve engine accurately
-    engine_val = args.engine or studio_engine
-    if not engine_val and not source_mismatch:
-        engine_val = os.environ.get("CONNECTOR_ENGINE") or file_cfg.get("CONNECTOR_ENGINE")
-
-    if not engine_val:
-        if is_interactive:
-            engine_prompt = input("Database Engine [SQLSERVER / MYSQL / POSTGRESQL / ORACLE] (default: SQLSERVER): ").strip()
-            engine_val = engine_prompt if engine_prompt else "SQLSERVER"
-            need_save = True
-        else:
-            engine_val = "SQLSERVER"
-    engine = normalize_engine(engine_val)
-
-    # 4. Resolve server
-    server = (
-        args.server
-        or studio_server
-        or (None if source_mismatch else (os.environ.get("CONNECTOR_SERVER") or file_cfg.get("CONNECTOR_SERVER")))
-        or "localhost"
-    )
-    if engine == "SQLSERVER":
-        server = server.replace("/", "\\")
-
-    # 5. Default ports by engine
-    default_ports = {"SQLSERVER": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521}
-
-    # 6. Resolve port
-    port_val = (
-        args.port
-        or studio_port
-        or (None if source_mismatch else (os.environ.get("CONNECTOR_PORT") or file_cfg.get("CONNECTOR_PORT")))
-        or default_ports.get(engine, 1433)
-    )
-    port = int(port_val) if port_val and str(port_val).isdigit() else default_ports.get(engine, 1433)
-
-    # 7. Resolve database
-    database = (
-        args.database
-        or (None if source_mismatch else (os.environ.get("CONNECTOR_DATABASE") or file_cfg.get("CONNECTOR_DATABASE")))
-        or studio_db
-    )
-    if not database:
-        if is_interactive:
-            database = input(f"Target {engine} Database name: ").strip()
-            need_save = True
-        else:
-            raise SystemExit(f"Error: Target database name is required for {engine}.")
-
-    # 8. Resolve schema
-    schema = (
-        args.schema
-        or (None if source_mismatch else (os.environ.get("CONNECTOR_SCHEMA") or file_cfg.get("CONNECTOR_SCHEMA")))
-        or studio_schema
-    )
-    if not schema and engine == "POSTGRESQL":
-        schema = "public"
-
-    # 9. Resolve driver & cert
-    driver = args.driver or os.environ.get("CONNECTOR_DRIVER") or file_cfg.get("CONNECTOR_DRIVER") or "ODBC Driver 18 for SQL Server"
-    if args.trust_cert is not None:
-        trust_cert = args.trust_cert
-    elif "CONNECTOR_TRUST_CERT" in os.environ:
-        trust_cert = os.environ.get("CONNECTOR_TRUST_CERT", "").lower() in ("1", "true", "yes")
-    elif "CONNECTOR_TRUST_CERT" in file_cfg:
-        trust_cert = file_cfg.get("CONNECTOR_TRUST_CERT", "").lower() in ("1", "true", "yes")
-    else:
-        trust_cert = True
-
-    # 10. Resolve username
-    username = args.username
-    if not username and not source_mismatch:
-        username = os.environ.get("CONNECTOR_USERNAME") or file_cfg.get("CONNECTOR_USERNAME")
-    if not username:
-        if engine == "MYSQL":
-            username = "root"
-        elif engine == "POSTGRESQL":
-            username = "postgres"
-
-    # 11. Resolve password
-    password = args.password
-    if not password and not source_mismatch:
-        password = os.environ.get("CONNECTOR_PASSWORD") or os.environ.get("CONNECTOR_SQL_PASSWORD") or file_cfg.get("CONNECTOR_PASSWORD")
-
-    # Prompt for password if in interactive mode and none was provided
-    if password is None and is_interactive and engine in ("MYSQL", "POSTGRESQL", "ORACLE"):
-        pwd_input = getpass.getpass(f"Database password for user '{username}' (leave blank if none): ")
-        password = pwd_input if pwd_input else ""
-        need_save = True
-
-    if need_save and is_interactive and not config_path:
-        save_choice = input(f"\nSave these settings to 'agent.env' for source {source} ({engine})? [Y/n]: ").strip().lower()
-        if save_choice in ("", "y", "yes"):
-            save_target = Path.cwd() / "agent.env"
+    # Universal mode: one agent paired per project serves every local source (no per-source .env).
+    universal = (str(source).startswith("project:") or studio_info.get("mode") == "UNIVERSAL"
+                 or str(os.environ.get("CONNECTOR_MODE") or file_cfg.get("CONNECTOR_MODE") or "").upper() == "UNIVERSAL")
+    if universal:
+        engine, server, port, database, schema = "SQLSERVER", "localhost", None, "", None
+        username, password, trust_cert = None, None, True
+        driver = args.driver or os.environ.get("CONNECTOR_DRIVER") or file_cfg.get("CONNECTOR_DRIVER") or "ODBC Driver 18 for SQL Server"
+        if need_save and is_interactive and not config_path:
             try:
-                with open(save_target, "w", encoding="utf-8") as f:
-                    f.write("# Databricks Migration AI Studio - Saved Agent Configuration\n")
-                    f.write(f"CONNECTOR_URL={url}\n")
-                    f.write(f"CONNECTOR_SOURCE={source}\n")
-                    f.write(f"CONNECTOR_ENGINE={engine}\n")
-                    f.write(f"CONNECTOR_SERVER={server}\n")
-                    if port:
-                        f.write(f"CONNECTOR_PORT={port}\n")
-                    f.write(f"CONNECTOR_DATABASE={database}\n")
-                    if schema:
-                        f.write(f"CONNECTOR_SCHEMA={schema}\n")
-                    f.write(f"CONNECTOR_TOKEN={token}\n")
-                    if username:
-                        f.write(f"CONNECTOR_USERNAME={username}\n")
-                    if password:
-                        f.write(f"CONNECTOR_PASSWORD={password}\n")
-                    if engine == "SQLSERVER":
-                        f.write(f"CONNECTOR_DRIVER={driver}\n")
-                        f.write(f"CONNECTOR_TRUST_CERT={'true' if trust_cert else 'false'}\n")
-                print(f"[OK] Configuration saved to {save_target.name}")
+                with open(Path.cwd() / "agent.env", "w", encoding="utf-8") as f:
+                    f.write("# Databricks Migration AI Studio - Universal Agent\n")
+                    f.write(f"CONNECTOR_URL={url}\nCONNECTOR_SOURCE={source}\nCONNECTOR_MODE=UNIVERSAL\nCONNECTOR_TOKEN={token}\n")
+                print("[OK] Universal configuration saved to agent.env")
             except Exception as e:
                 print(f"[Notice] Could not save agent.env: {e}")
+    else:
+        # 2. Check if local configuration file belongs to a different source
+        env_source = file_cfg.get("CONNECTOR_SOURCE") or file_cfg.get("CONNECTOR_SOURCE_ID")
+        source_mismatch = bool(env_source and env_source != source)
+        if source_mismatch:
+            print(f"\n[Notice] Local configuration ({config_path.name if config_path else 'agent.env'}) belongs to source '{env_source}'.")
+            print(f"         Syncing official configuration from Studio for active source '{source}'.\n")
+
+        # 3. Resolve engine accurately
+        engine_val = args.engine or studio_engine
+        if not engine_val and not source_mismatch:
+            engine_val = os.environ.get("CONNECTOR_ENGINE") or file_cfg.get("CONNECTOR_ENGINE")
+
+        if not engine_val:
+            if is_interactive:
+                engine_prompt = input("Database Engine [SQLSERVER / MYSQL / POSTGRESQL / ORACLE] (default: SQLSERVER): ").strip()
+                engine_val = engine_prompt if engine_prompt else "SQLSERVER"
+                need_save = True
+            else:
+                engine_val = "SQLSERVER"
+        engine = normalize_engine(engine_val)
+
+        # 4. Resolve server
+        server = (
+            args.server
+            or studio_server
+            or (None if source_mismatch else (os.environ.get("CONNECTOR_SERVER") or file_cfg.get("CONNECTOR_SERVER")))
+            or "localhost"
+        )
+        if engine == "SQLSERVER":
+            server = server.replace("/", "\\")
+
+        # 5. Default ports by engine
+        default_ports = {"SQLSERVER": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521}
+
+        # 6. Resolve port
+        port_val = (
+            args.port
+            or studio_port
+            or (None if source_mismatch else (os.environ.get("CONNECTOR_PORT") or file_cfg.get("CONNECTOR_PORT")))
+            or default_ports.get(engine, 1433)
+        )
+        port = int(port_val) if port_val and str(port_val).isdigit() else default_ports.get(engine, 1433)
+
+        # 7. Resolve database
+        database = (
+            args.database
+            or (None if source_mismatch else (os.environ.get("CONNECTOR_DATABASE") or file_cfg.get("CONNECTOR_DATABASE")))
+            or studio_db
+        )
+        if not database:
+            if is_interactive:
+                database = input(f"Target {engine} Database name: ").strip()
+                need_save = True
+            else:
+                raise SystemExit(f"Error: Target database name is required for {engine}.")
+
+        # 8. Resolve schema
+        schema = (
+            args.schema
+            or (None if source_mismatch else (os.environ.get("CONNECTOR_SCHEMA") or file_cfg.get("CONNECTOR_SCHEMA")))
+            or studio_schema
+        )
+        if not schema and engine == "POSTGRESQL":
+            schema = "public"
+
+        # 9. Resolve driver & cert
+        driver = args.driver or os.environ.get("CONNECTOR_DRIVER") or file_cfg.get("CONNECTOR_DRIVER") or "ODBC Driver 18 for SQL Server"
+        if args.trust_cert is not None:
+            trust_cert = args.trust_cert
+        elif "CONNECTOR_TRUST_CERT" in os.environ:
+            trust_cert = os.environ.get("CONNECTOR_TRUST_CERT", "").lower() in ("1", "true", "yes")
+        elif "CONNECTOR_TRUST_CERT" in file_cfg:
+            trust_cert = file_cfg.get("CONNECTOR_TRUST_CERT", "").lower() in ("1", "true", "yes")
+        else:
+            trust_cert = True
+
+        # 10. Resolve username
+        username = args.username
+        if not username and not source_mismatch:
+            username = os.environ.get("CONNECTOR_USERNAME") or file_cfg.get("CONNECTOR_USERNAME")
+        if not username:
+            if engine == "MYSQL":
+                username = "root"
+            elif engine == "POSTGRESQL":
+                username = "postgres"
+
+        # 11. Resolve password
+        password = args.password
+        if not password and not source_mismatch:
+            password = os.environ.get("CONNECTOR_PASSWORD") or os.environ.get("CONNECTOR_SQL_PASSWORD") or file_cfg.get("CONNECTOR_PASSWORD")
+
+        # Prompt for password if in interactive mode and none was provided
+        if password is None and is_interactive and engine in ("MYSQL", "POSTGRESQL", "ORACLE"):
+            pwd_input = getpass.getpass(f"Database password for user '{username}' (leave blank if none): ")
+            password = pwd_input if pwd_input else ""
+            need_save = True
+
+        if need_save and is_interactive and not config_path:
+            save_choice = input(f"\nSave these settings to 'agent.env' for source {source} ({engine})? [Y/n]: ").strip().lower()
+            if save_choice in ("", "y", "yes"):
+                save_target = Path.cwd() / "agent.env"
+                try:
+                    with open(save_target, "w", encoding="utf-8") as f:
+                        f.write("# Databricks Migration AI Studio - Saved Agent Configuration\n")
+                        f.write(f"CONNECTOR_URL={url}\n")
+                        f.write(f"CONNECTOR_SOURCE={source}\n")
+                        f.write(f"CONNECTOR_ENGINE={engine}\n")
+                        f.write(f"CONNECTOR_SERVER={server}\n")
+                        if port:
+                            f.write(f"CONNECTOR_PORT={port}\n")
+                        f.write(f"CONNECTOR_DATABASE={database}\n")
+                        if schema:
+                            f.write(f"CONNECTOR_SCHEMA={schema}\n")
+                        f.write(f"CONNECTOR_TOKEN={token}\n")
+                        if username:
+                            f.write(f"CONNECTOR_USERNAME={username}\n")
+                        if password:
+                            f.write(f"CONNECTOR_PASSWORD={password}\n")
+                        if engine == "SQLSERVER":
+                            f.write(f"CONNECTOR_DRIVER={driver}\n")
+                            f.write(f"CONNECTOR_TRUST_CERT={'true' if trust_cert else 'false'}\n")
+                    print(f"[OK] Configuration saved to {save_target.name}")
+                except Exception as e:
+                    print(f"[Notice] Could not save agent.env: {e}")
 
     base = validate_url(url)
 
@@ -2075,13 +2582,18 @@ def main():
     print("      Databricks Migration AI Studio - Universal Agent Online")
     print("=" * 68)
     print(f"  Target Studio:   {url}")
-    print(f"  Source Profile:  {source}")
-    print(f"  Database Engine: {engine}")
-    print(f"  Host / Server:   {server}:{agent.port}")
-    print(f"  Database Name:   {database}")
-    if schema:
-        print(f"  Target Schema:   {schema}")
-    print(f"  Authentication:  {'User (' + username + ')' if username else 'Default / Trusted'}")
+    if universal:
+        print(f"  Mode:            UNIVERSAL (project {studio_info.get('project_name') or source[len('project:'):]})")
+        print("  Serves:          preflight checks, discovery & extraction for every local source")
+        print("                   (connection details arrive per task; nothing to configure here)")
+    else:
+        print(f"  Source Profile:  {source}")
+        print(f"  Database Engine: {engine}")
+        print(f"  Host / Server:   {server}:{agent.port}")
+        print(f"  Database Name:   {database}")
+        if schema:
+            print(f"  Target Schema:   {schema}")
+        print(f"  Authentication:  {'User (' + username + ')' if username else 'Default / Trusted'}")
     print("-" * 68)
     # Initialize Telemetry
     AGENT_TELEMETRY["source_id"] = source
@@ -2115,6 +2627,7 @@ def main():
 
     backoff = ReconnectBackoff()
     cloud_ready = threading.Event()
+    source_agents: dict[str, tuple[str, UniversalLocalAgent]] = {}
     try:
         with httpx.Client(
             headers={"Authorization": "Bearer " + token, "X-Connector-Instance": instance_id},
@@ -2139,6 +2652,8 @@ def main():
 
             while not stopped.is_set():
                 agent.cleanup()
+                for _fp, _sub in list(source_agents.values()):
+                    _sub.cleanup()
                 try:
                     response = client.post(base + "/connector/poll")
                     if response.status_code in {401, 403, 409}:
@@ -2151,7 +2666,7 @@ def main():
                         AGENT_TELEMETRY["status"] = "ONLINE & STREAMING"
                     if task:
                         try:
-                            result = agent.handle(task)
+                            result = resolve_task_agent(agent, task, source_agents).handle(task)
                             ok = True
                             if len(json.dumps(result, allow_nan=False).encode()) > 3500000:
                                 raise ValueError("Result exceeds connector payload limit; reduce the source scope")
@@ -2254,6 +2769,8 @@ def main():
     finally:
         stopped.set()
         agent.cleanup(all_streams=True)
+        for _fp, _sub in list(source_agents.values()):
+            _sub.cleanup(all_streams=True)
         if getattr(sys, "frozen", False):
             input("\nPress Enter to exit...")
 

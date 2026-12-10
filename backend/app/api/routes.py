@@ -82,6 +82,7 @@ class SourceIn(BaseModel):
     endpoints: str | None = None
     data_path: str | None = None
     api_key_header: str | None = None
+    draft_source_id: str | None = None  # DRAFT created by the Prerequisites & Readiness Agent; promoted on save
 class SnapshotIn(BaseModel): source_id:str; snapshot:dict
 class MappingIn(BaseModel): environment:str="DEV"; catalog:str
 class ArtifactIn(BaseModel): object_id:str; environment:str="DEV"
@@ -678,7 +679,7 @@ def projects_create(data:ProjectIn,db:Session=Depends(get_db),user=Depends(auth)
         p = existing
     else:
         p = ensure_project(db, name, created_by=creator, workspace_id=wid)
-    sources_stmt = select(MigrationSource.engine).where(MigrationSource.project_id == p.id)
+    sources_stmt = select(MigrationSource.engine).where(MigrationSource.project_id == p.id, MigrationSource.status != "DRAFT")
     engines = list(set([row[0] for row in db.execute(sources_stmt) if row[0]]))
     return {
         "id": p.id,
@@ -744,7 +745,7 @@ def projects_list(db:Session=Depends(get_db),user=Depends(auth)):
     project_ids = [p.id for p in projects]
     source_engines_by_project: dict[str, list[str]] = {}
     if project_ids:
-        sources_stmt = select(MigrationSource.project_id, MigrationSource.engine).where(MigrationSource.project_id.in_(project_ids))
+        sources_stmt = select(MigrationSource.project_id, MigrationSource.engine).where(MigrationSource.project_id.in_(project_ids), MigrationSource.status != "DRAFT")
         for p_id, eng in db.execute(sources_stmt):
             if p_id not in source_engines_by_project:
                 source_engines_by_project[p_id] = []
@@ -1330,7 +1331,7 @@ def automated_promotion_cancel(
 @router.get("/projects/{project_id}/sources")
 def sources_list(project_id:str,db:Session=Depends(get_db),current_user=Depends(auth)):
     from app.services.demo_mock import is_demo_user, get_demo_connector_info
-    rows=db.scalars(select(MigrationSource).where(MigrationSource.project_id==project_id).order_by(MigrationSource.profile_name)).all()
+    rows=db.scalars(select(MigrationSource).where(MigrationSource.project_id==project_id, MigrationSource.status!="DRAFT").order_by(MigrationSource.profile_name)).all()
     if is_demo_user(current_user.get("sub")):
         return [{"id":x.id,"profile_name":x.profile_name,"server_name":x.server_name,"database_name":x.database_name,
                  "engine":x.engine or "SQLSERVER","port":x.port,"schema_name":x.schema_name,"username":x.username,
@@ -1584,6 +1585,24 @@ def source_create(project_id:str,data:SourceIn,db:Session=Depends(get_db),_=Depe
             "data_path": data.data_path, "api_key_header": data.api_key_header,
             "location": data.location,
         }.items() if value not in (None, "")}
+        draft = db.get(MigrationSource, data.draft_source_id) if data.draft_source_id else None
+        if draft is not None and draft.project_id == project_id and draft.status == "DRAFT":
+            # Promote the preflight DRAFT (keeps any credential imported with the user's consent, e.g. gcloud ADC).
+            from app.services.source_adapters import encrypt_password
+            server = data.server_name.strip()
+            draft.profile_name = data.profile_name.strip()
+            draft.server_name = server.replace("/", "\\") if engine == "SQLSERVER" else server
+            draft.database_name = data.database_name.strip()
+            draft.engine = engine
+            draft.port = data.port or DEFAULT_PORTS[engine]
+            draft.schema_name = schema_val
+            draft.username = data.username or None
+            if data.password and data.password.strip():
+                draft.credential_ciphertext = encrypt_password(data.password)
+            draft.options_json = json.dumps(options, sort_keys=True)
+            draft.status = "ACTIVE"
+            db.commit()
+            return {"id":draft.id,"project_id":draft.project_id,"engine":draft.engine,"promoted_from_draft":True}
         s=add_source(db,project_id,data.profile_name.strip(),data.server_name.strip(),data.database_name.strip(),
                      engine=engine,port=data.port or DEFAULT_PORTS[engine],schema_name=schema_val,
                      username=(data.username or None),password=data.password,options=options)
@@ -1615,10 +1634,18 @@ def source_update(project_id: str, source_id: str, data: SourceIn, db: Session =
         src.schema_name = (data.schema_name or "").strip() or ("PUBLIC" if engine == "SNOWFLAKE" else None)
         src.username = (data.username or None)
         
+        draft = db.get(MigrationSource, data.draft_source_id) if data.draft_source_id else None
+        if draft is not None and (draft.project_id != project_id or draft.status != "DRAFT"):
+            draft = None
         if data.password and data.password.strip():
             from app.services.source_adapters import encrypt_password
             src.credential_ciphertext = encrypt_password(data.password)
-            
+        elif draft is not None and draft.credential_ciphertext and draft.credential_ciphertext != src.credential_ciphertext:
+            src.credential_ciphertext = draft.credential_ciphertext  # imported with the user's Allow consent
+        if draft is not None:
+            from app.services.source_preflight import delete_draft
+            delete_draft(db, draft, commit=False)
+
         options = {key: value for key, value in {
             "ssl_mode": data.ssl_mode, "charset": data.charset,
             "service_name": data.service_name, "sid": data.sid,
@@ -1680,7 +1707,7 @@ def inventory(project_id:str,offset:int=0,limit:int=100,object_type:str|None=Non
     if is_demo_user(current_user.get("sub")):
         existing_count = db.scalar(select(func.count(MigrationObject.id)).where(MigrationObject.project_id==project_id))
         if existing_count == 0:
-            src = db.scalar(select(MigrationSource).where(MigrationSource.project_id==project_id))
+            src = db.scalar(select(MigrationSource).where(MigrationSource.project_id==project_id, MigrationSource.status!="DRAFT"))
             if src:
                 snap = get_demo_mock_snapshot(src.database_name or "LogisticsMiniDemo")
                 ingest_snapshot(db, project_id, src.id, snap)

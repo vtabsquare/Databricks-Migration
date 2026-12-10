@@ -69,6 +69,8 @@ class MigrationSource(Base, ProjectScoped):
     username: Mapped[str | None] = mapped_column(String(255), nullable=True)
     credential_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
     options_json: Mapped[str] = mapped_column(Text, default="{}")
+    # DRAFT rows are created by the Prerequisites & Readiness Agent for unsaved sources and promoted to ACTIVE on Add Source.
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE", server_default="ACTIVE", index=True)
 
 class MigrationObject(Base, ProjectScoped):
     __tablename__ = "migration_object"

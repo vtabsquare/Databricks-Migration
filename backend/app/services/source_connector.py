@@ -9,9 +9,12 @@ from decimal import Decimal
 from app.core.database import SessionLocal
 from app.models.connector import SourceConnector, ConnectorTask
 
-OPERATIONS = {"test", "discover", "count", "open", "fetch", "close", "stage_and_upload"}
+OPERATIONS = {"test", "discover", "count", "open", "fetch", "close", "stage_and_upload", "preflight"}
 TASK_TIMEOUT = 120
 DIRECT_STAGE_TIMEOUT = 900
+ONLINE_WINDOW = timedelta(seconds=45)
+UNIVERSAL_PREFIX = "project:"
+LOCAL_AGENT_ENGINES = {"SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "HIVE"}
 _waiting = BoundedSemaphore(8)
 
 
@@ -19,12 +22,46 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def universal_connector_id(project_id: str) -> str:
+    """One Universal Local Connector Agent is paired per project (no per-source .env downloads)."""
+    return f"{UNIVERSAL_PREFIX}{project_id}"
+
+
+def is_universal(connector_source_id: str | None) -> bool:
+    return str(connector_source_id or "").startswith(UNIVERSAL_PREFIX)
+
+
+def universal_agent_info(project_id: str, db=None) -> dict:
+    def _read(session):
+        row = session.get(SourceConnector, universal_connector_id(project_id))
+        if row is None:
+            return {"paired": False, "status": "UNPAIRED", "last_seen": None}
+        if row.enabled != "ENABLED":
+            return {"paired": False, "status": "REVOKED", "last_seen": None}
+        online = bool(row.last_seen and datetime.utcnow() - row.last_seen < ONLINE_WINDOW)
+        return {"paired": True, "status": "ONLINE" if online else "OFFLINE",
+                "last_seen": row.last_seen.isoformat() if row.last_seen else None}
+    if db is not None:
+        return _read(db)
+    with SessionLocal() as session:
+        return _read(session)
+
+
 def connector_info(source_id):
+    from app.models.entities import MigrationSource
+
     with SessionLocal() as db:
         row = db.get(SourceConnector, source_id)
         if row is None or row.enabled != "ENABLED":
+            # Fall back to the project's Universal Agent when it is online (local/on-prem engines only),
+            # so DISCOVER / EXTRACT run through the same agent without a per-source registration.
+            src = db.get(MigrationSource, source_id)
+            if src is not None and str(src.engine or "SQLSERVER").upper() in LOCAL_AGENT_ENGINES:
+                universal = universal_agent_info(src.project_id, db)
+                if universal["status"] == "ONLINE":
+                    return {"mode": "CONNECTOR", "status": "ONLINE", "universal": True, "last_seen": universal["last_seen"]}
             return {"mode": "DIRECT", "status": "REVOKED" if row and row.enabled == "REVOKED" else "DIRECT"}
-        online = row.last_seen and datetime.utcnow() - row.last_seen < timedelta(seconds=45)
+        online = row.last_seen and datetime.utcnow() - row.last_seen < ONLINE_WINDOW
         return {"mode": "CONNECTOR", "status": "ONLINE" if online else "OFFLINE", "last_seen": row.last_seen}
 
 

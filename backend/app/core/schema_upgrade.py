@@ -8,6 +8,7 @@ SOURCE_COLUMNS = {
     "username": "VARCHAR(255)",
     "credential_ciphertext": "TEXT",
     "options_json": "TEXT NOT NULL DEFAULT '{}'",
+    "status": "VARCHAR(16) NOT NULL DEFAULT 'ACTIVE'",
 }
 
 
