@@ -1903,10 +1903,13 @@ def _project_catalogs(db: Session, project_id: str) -> tuple[str, str, str, str]
     from app.services import environment_provisioning
     cfg = get_settings()
     conf = environment_provisioning.get_configuration(db, project_id)
+    dev_plan = environment_provisioning.get_dev_plan(db, project_id)
     if conf and conf.catalog_prefix:
         prefix = conf.catalog_prefix.strip().lower()
-        return f"{prefix}_dev", f"{prefix}_test", f"{prefix}_uat", f"{prefix}_prod"
-    return cfg.dev_catalog, cfg.test_catalog, cfg.uat_catalog, cfg.prod_catalog
+        dev_cat = dev_plan.catalog_name if dev_plan and dev_plan.catalog_name else f"{prefix}_dev"
+        return dev_cat, f"{prefix}_test", f"{prefix}_uat", f"{prefix}_prod"
+    dev_cat = dev_plan.catalog_name if dev_plan and dev_plan.catalog_name else cfg.dev_catalog
+    return dev_cat, cfg.test_catalog, cfg.uat_catalog, cfg.prod_catalog
 
 
 def _promoted_manifest_order(

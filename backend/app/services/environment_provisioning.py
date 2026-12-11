@@ -92,7 +92,7 @@ def save_configuration(
         MigrationEnvironmentPlan.environment=="DEV",
     ))
     if plan:
-        plan.catalog_name=f"{row.catalog_prefix}_dev"
+        plan.catalog_name=resolve_available_dev_catalog(db, project_id, row, f"{row.catalog_prefix}_dev")
         plan.status="DRAFT"; plan.preflight_json="{}"
         plan.approved_by=None; plan.approved_at=None; plan.provisioned_at=None
     _audit(db,project_id,"DATABRICKS_CONFIGURATION_SAVED",actor,{"status":"NOT_TESTED"})

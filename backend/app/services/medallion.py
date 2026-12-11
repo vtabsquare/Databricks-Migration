@@ -19,6 +19,7 @@ from app.models.entities import (
     MigrationConsumer,
     MigrationDatabricksConfiguration,
     MigrationDependency,
+    MigrationEnvironmentPlan,
     MigrationMapping,
     MigrationMedallionEdge,
     MigrationMedallionNode,
@@ -1675,12 +1676,22 @@ def generate_medallion_artifacts(db: Session, project_id: str, *, environment: s
     }
 
 
-def list_medallion_artifacts(db: Session, project_id: str, *, environment: str = "DEV") -> list[dict[str, Any]]:
-    env = environment.upper()
+def _active_env_catalog(db: Session, project_id: str, env: str) -> str | None:
+    plan = db.scalar(select(MigrationEnvironmentPlan).where(
+        MigrationEnvironmentPlan.project_id == project_id,
+        MigrationEnvironmentPlan.environment == env.upper(),
+    ))
+    if plan and plan.catalog_name:
+        return plan.catalog_name
     cfg = db.scalar(select(MigrationDatabricksConfiguration).where(
         MigrationDatabricksConfiguration.project_id == project_id
     ))
-    active_catalog = f"{cfg.catalog_prefix}_{env.lower()}" if cfg and cfg.catalog_prefix else None
+    return f"{cfg.catalog_prefix}_{env.lower()}" if cfg and cfg.catalog_prefix else None
+
+
+def list_medallion_artifacts(db: Session, project_id: str, *, environment: str = "DEV") -> list[dict[str, Any]]:
+    env = environment.upper()
+    active_catalog = _active_env_catalog(db, project_id, env)
 
     nodes = {n.id: n for n in db.scalars(select(MigrationMedallionNode).where(
         MigrationMedallionNode.project_id == project_id,
@@ -2143,8 +2154,7 @@ def _deploy_medallion_dev(db: Session, project_id: str, *, run_id: str,
         )
         raise ValueError(f"Medallion deployment blocked: {len(blockers)} artifact(s) are not approved/executable/validated. Repair and review the current version: {details}")
 
-    config = environment_provisioning.get_configuration(db, project_id)
-    active_cat = f"{config.catalog_prefix}_{env.lower()}" if config and config.catalog_prefix else None
+    active_cat = _active_env_catalog(db, project_id, env)
     if active_cat:
         try:
             execute_sql(f"CREATE CATALOG IF NOT EXISTS `{active_cat}`", safe_retry=True)

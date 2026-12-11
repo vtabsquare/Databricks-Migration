@@ -32,10 +32,14 @@ from app.models.entities import (
     MigrationClassification,
     MigrationColumn,
     MigrationMapping,
+    MigrationMedallionEdge,
+    MigrationMedallionNode,
     MigrationObject,
     MigrationProject,
     MigrationRun,
     MigrationSource,
+    MigrationStageArtifact,
+    MigrationStageArtifactVersion,
 )
 from app.services import (
     ai_remediation,
@@ -456,7 +460,16 @@ class _Context:
         else:
             cfg = environment_provisioning.get_configuration(self.db, self.project_id)
             prefix = (cfg.catalog_prefix if cfg and cfg.catalog_prefix else "migration")
-            self._catalog = f"{prefix}_dev"
+            base = f"{prefix}_dev"
+            if cfg:
+                try:
+                    self._catalog = environment_provisioning.resolve_available_dev_catalog(
+                        self.db, self.project_id, cfg, base
+                    )
+                except Exception:
+                    self._catalog = base
+            else:
+                self._catalog = base
         return self._catalog
 
     def schema_snapshot(self) -> dict[str, Any]:
@@ -714,22 +727,76 @@ def _stage_plan_medallion(ctx: _Context) -> dict[str, Any]:
             "semantics_auto_approved": auto_semantics, "remediated": remediated}
 
 
+def _prune_unready_dev_artifacts(ctx: _Context, bad_items: list[dict[str, Any]]) -> list[str]:
+    """Delete ungrounded / user-input-blocked DEV artifacts so grounded objects can complete migration."""
+    removed_fqns: list[str] = []
+    art_ids = [str(item["artifact_id"]) for item in bad_items if item.get("artifact_id")]
+    node_ids = [str(item["node_id"]) for item in bad_items if item.get("node_id")]
+    for item in bad_items:
+        if item.get("target_fqn"):
+            removed_fqns.append(str(item["target_fqn"]))
+    if art_ids:
+        for ver in ctx.db.scalars(select(MigrationStageArtifactVersion).where(
+            MigrationStageArtifactVersion.project_id == ctx.project_id,
+            MigrationStageArtifactVersion.artifact_id.in_(art_ids),
+        )).all():
+            ctx.db.delete(ver)
+        for art in ctx.db.scalars(select(MigrationStageArtifact).where(
+            MigrationStageArtifact.project_id == ctx.project_id,
+            MigrationStageArtifact.id.in_(art_ids),
+        )).all():
+            ctx.db.delete(art)
+    if node_ids:
+        for edge in ctx.db.scalars(select(MigrationMedallionEdge).where(
+            MigrationMedallionEdge.project_id == ctx.project_id,
+        )).all():
+            if edge.from_node_id in node_ids or edge.to_node_id in node_ids:
+                ctx.db.delete(edge)
+        for node in ctx.db.scalars(select(MigrationMedallionNode).where(
+            MigrationMedallionNode.project_id == ctx.project_id,
+            MigrationMedallionNode.id.in_(node_ids),
+        )).all():
+            ctx.db.delete(node)
+    if art_ids or node_ids:
+        ctx.db.commit()
+    return removed_fqns
+
+
 def _stage_approve_dev(ctx: _Context) -> dict[str, Any]:
     report = medallion.medallion_validation_report(ctx.db, ctx.project_id, environment="DEV")
+    pruned: list[str] = []
     if report.get("status") != "PASSED":
         failed = report.get("failed_artifacts") or []
-        detail = "; ".join(
-            f"{item.get('target_fqn', 'artifact')}: {', '.join(item.get('errors') or ['validation failed'])}"
-            for item in failed[:3]
+        if ctx.options["auto_approve_dev"] and failed:
+            pruned.extend(_prune_unready_dev_artifacts(ctx, failed))
+            ctx.log(
+                f"Removed {len(failed)} ungrounded/invalid DEV artifact(s) needing user input "
+                f"({', '.join(pruned[:5])}); continuing with remaining grounded artifacts."
+            )
+            ctx.emit({
+                "type": "SELF_HEALED",
+                "message": f"Skipped and removed {len(failed)} ungrounded artifact(s); proceeding with grounded objects.",
+            })
+            report = medallion.medallion_validation_report(ctx.db, ctx.project_id, environment="DEV")
+        if report.get("status") != "PASSED":
+            failed = report.get("failed_artifacts") or []
+            detail = "; ".join(
+                f"{item.get('target_fqn', 'artifact')}: {', '.join(item.get('errors') or ['validation failed'])}"
+                for item in failed[:3]
+            )
+            raise AutopilotNeedsHuman(
+                "ARTIFACT_VALIDATION_FAILED",
+                f"{report.get('failed_count', len(failed))} DEV artifact(s) still fail static validation after "
+                "remediation. Fix or remediate them in Medallion Design, then click Resume Autopilot.",
+                detail or None,
+            )
+    artifacts_now = medallion.list_medallion_artifacts(ctx.db, ctx.project_id, environment="DEV")
+    if not artifacts_now:
+        raise AutopilotStageFailure(
+            "NO_ARTIFACTS",
+            "No grounded/ready DEV artifacts remain after removing ungrounded items.",
         )
-        raise AutopilotNeedsHuman(
-            "ARTIFACT_VALIDATION_FAILED",
-            f"{report.get('failed_count', len(failed))} DEV artifact(s) still fail static validation after "
-            "remediation. Fix or remediate them in Medallion Design, then click Resume Autopilot.",
-            detail or None,
-        )
-    pending = [a for a in medallion.list_medallion_artifacts(ctx.db, ctx.project_id, environment="DEV")
-               if a.get("review_status") != "APPROVED"]
+    pending = [a for a in artifacts_now if a.get("review_status") != "APPROVED"]
     approved = 0
     if pending:
         if not ctx.options["auto_approve_dev"]:
@@ -745,12 +812,18 @@ def _stage_approve_dev(ctx: _Context) -> dict[str, Any]:
         remaining = [a for a in medallion.list_medallion_artifacts(ctx.db, ctx.project_id, environment="DEV")
                      if a.get("review_status") != "APPROVED"]
         if remaining:
-            raise AutopilotNeedsHuman(
-                "DEV_APPROVAL_REQUIRED",
-                f"{len(remaining)} DEV artifact(s) could not be auto-approved. Review them, then Resume.",
-                "; ".join(result.get("errors") or [])[:500] or None,
+            pruned.extend(_prune_unready_dev_artifacts(ctx, remaining))
+            ctx.log(
+                f"Removed {len(remaining)} unapprovable DEV artifact(s); proceeding with remaining ready artifacts."
             )
-    return {"validated": report.get("passed_count"), "auto_approved": approved, "environment": "DEV"}
+            still_left = medallion.list_medallion_artifacts(ctx.db, ctx.project_id, environment="DEV")
+            if not still_left:
+                raise AutopilotNeedsHuman(
+                    "DEV_APPROVAL_REQUIRED",
+                    f"{len(remaining)} DEV artifact(s) could not be auto-approved. Review them, then Resume.",
+                    "; ".join(result.get("errors") or [])[:500] or None,
+                )
+    return {"validated": report.get("passed_count"), "auto_approved": approved, "pruned": pruned, "environment": "DEV"}
 
 
 def _stage_provision_dev(ctx: _Context) -> dict[str, Any]:
