@@ -2154,6 +2154,7 @@ def _deploy_medallion_dev(db: Session, project_id: str, *, run_id: str,
         )
         raise ValueError(f"Medallion deployment blocked: {len(blockers)} artifact(s) are not approved/executable/validated. Repair and review the current version: {details}")
 
+    config = environment_provisioning.get_configuration(db, project_id)
     active_cat = _active_env_catalog(db, project_id, env)
     if active_cat:
         try:
