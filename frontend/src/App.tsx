@@ -15000,7 +15000,7 @@ function AppInner({
                   <span>{stageInfo.forwardText}</span>
                   <ArrowRight size={14} />
                 </button>
-                {autopilot && pid && autopilot.hidden && (
+                {autopilot && pid && autopilot.hidden && currentStage >= 3 && (
                   <button
                     type="button"
                     data-testid="autopilot-reopen"
@@ -15192,7 +15192,7 @@ function AppInner({
         )}
       </main>
 
-      {autopilot && pid && !autopilot.hidden && (
+      {autopilot && pid && !autopilot.hidden && page !== "Projects" && (
         <AutopilotDrawer
           projectId={pid}
           runId={autopilot.runId}
