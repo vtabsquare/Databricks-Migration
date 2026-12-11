@@ -646,9 +646,21 @@ def _stage_discover(ctx: _Context) -> dict[str, Any]:
     unclassified = [o.id for o in objects if o.id not in classified]
     if unclassified:
         classify_project(ctx.db, ctx.project_id, unclassified)
+    prev_catalog = ctx.catalog()
+    try:
+        if environment_provisioning.get_configuration(ctx.db, ctx.project_id):
+            existing_plan = environment_provisioning.get_dev_plan(ctx.db, ctx.project_id)
+            if not existing_plan or existing_plan.status != "PROVISIONED":
+                resolved_plan = environment_provisioning.create_dev_plan(ctx.db, ctx.project_id, ctx.actor)
+                if resolved_plan.catalog_name:
+                    ctx._catalog = resolved_plan.catalog_name
+                    if resolved_plan.catalog_name != prev_catalog:
+                        ctx.log(f"Auto-incremented DEV catalog to {resolved_plan.catalog_name} (base catalog already exists).")
+    except Exception:
+        pass
     mapped = {m.object_id for m in ctx.db.scalars(select(MigrationMapping).where(
         MigrationMapping.project_id == ctx.project_id, MigrationMapping.environment == "DEV")).all()}
-    if any(o.id not in mapped for o in objects):
+    if ctx.catalog() != prev_catalog or any(o.id not in mapped for o in objects):
         create_mappings(ctx.db, ctx.project_id, "DEV", ctx.catalog())
     tables = sum(1 for o in objects if o.object_type == "TABLE")
     ctx.log(f"{len(objects)} object(s) ready ({tables} table(s)); target catalog {ctx.catalog()}.")

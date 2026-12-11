@@ -186,3 +186,26 @@ def test_catalog_prefix_updates_managed_trial_and_plan(client, auth_headers, mon
     assert plan_get.json()["catalog_name"] == "team_beta_dev"
     assert "CREATE CATALOG IF NOT EXISTS team_beta_dev" in plan_get.json()["operations"]
 
+
+def test_dev_plan_auto_increments_catalog_when_already_exists(client, auth_headers, monkeypatch):
+    project_id = _project(client, auth_headers)
+    monkeypatch.setenv("CLIENT_A_DATABRICKS_TOKEN", "test-token")
+
+    def fake_execute(_config, statement, *, safe_retry=True):
+        if statement.startswith("SELECT current_catalog"):
+            return [("hive_metastore", "default", "tester")]
+        if statement == "SHOW CATALOGS":
+            return [("system",), ("client_a_migration_dev",), ("client_a_migration_dev_1",)]
+        return []
+
+    monkeypatch.setattr(service, "_execute", fake_execute)
+    monkeypatch.setattr(service, "feature_enabled", lambda: True)
+
+    assert client.put(f"/api/projects/{project_id}/databricks/configuration", json=_configuration(), headers=auth_headers).status_code == 200
+    assert client.post(f"/api/projects/{project_id}/databricks/connection-test", headers=auth_headers).status_code == 200
+
+    plan = client.post(f"/api/projects/{project_id}/environments/dev/plan", headers=auth_headers)
+    assert plan.status_code == 200
+    assert plan.json()["catalog_name"] == "client_a_migration_dev_2"
+
+

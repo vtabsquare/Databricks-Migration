@@ -294,15 +294,51 @@ def test_connection(db: Session, project_id: str, actor: str) -> dict:
     return {"ok":True,"status":"READY","result":[list(x) for x in result]}
 
 
+def resolve_available_dev_catalog(
+    db: Session,
+    project_id: str,
+    cfg: MigrationDatabricksConfiguration,
+    base_catalog: str,
+) -> str:
+    """Return ``base_catalog`` if free, else ``<base_catalog>_1``, ``_2``, ... like an auto-increment key."""
+    taken: set[str] = {
+        str(r.catalog_name).lower()
+        for r in db.scalars(
+            select(MigrationEnvironmentPlan).where(
+                MigrationEnvironmentPlan.project_id != project_id,
+                MigrationEnvironmentPlan.environment == "DEV",
+            )
+        ).all()
+        if r.catalog_name
+    }
+    if cfg.status == "READY" and _token(cfg):
+        try:
+            rows = _execute(cfg, "SHOW CATALOGS")
+            taken |= {str(x[0]).lower() for x in rows if x and x[0]}
+        except Exception:
+            pass
+    if base_catalog.lower() not in taken:
+        return base_catalog
+    n = 1
+    while f"{base_catalog}_{n}".lower() in taken:
+        n += 1
+    return _identifier(f"{base_catalog}_{n}", "DEV catalog")
+
+
 def create_dev_plan(db: Session, project_id: str, actor: str) -> MigrationEnvironmentPlan:
     cfg=get_configuration(db,project_id)
     if not cfg:
         raise ValueError("Save the project Databricks configuration first")
-    catalog=_identifier(f"{cfg.catalog_prefix}_dev","DEV catalog")
+    base_catalog=_identifier(f"{cfg.catalog_prefix}_dev","DEV catalog")
     row=db.scalar(select(MigrationEnvironmentPlan).where(
         MigrationEnvironmentPlan.project_id==project_id,
         MigrationEnvironmentPlan.environment=="DEV",
     ))
+    catalog = (
+        row.catalog_name
+        if row and row.status == "PROVISIONED" and row.catalog_name
+        else resolve_available_dev_catalog(db, project_id, cfg, base_catalog)
+    )
     if not row:
         row=MigrationEnvironmentPlan(id=uid("EVP"),project_id=project_id,environment="DEV",
                                      catalog_name=catalog)
