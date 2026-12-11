@@ -1196,3 +1196,18 @@ def get_automated_promotion_status(
         "is_active": bool(run and run.get("status") == "RUNNING"),
         "is_resumable": bool(run and (run.get("is_resumable") or run.get("status") in {"PAUSED", "FAILED"})),
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# 1-Click End-to-End Autopilot (Stages 3 -> 8, DEV only). Implemented in app.services.autopilot
+# and re-exported here so the master orchestration surface exposes the full agent.
+# ---------------------------------------------------------------------------------------------
+from app.services.autopilot import (  # noqa: E402
+    AUTOPILOT_STAGES,
+    execute_autopilot_run,
+    get_autopilot_run,
+    latest_autopilot_run,
+    resume_autopilot_run,
+    run_autopilot_pipeline,
+    start_autopilot_run,
+)

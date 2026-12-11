@@ -228,6 +228,16 @@ class BaseDatabaseAdapter(ABC):
         """Databases / datasets / buckets the credentials can see (zero-typing target discovery)."""
         return []
 
+    def _preflight_extra_detected(self, phase: str) -> dict[str, Any]:
+        """Engine-specific 1-click chips beyond ``available_targets`` (schemas, warehouses, prefixes...)."""
+        return {}
+
+    def _safe_extra_detected(self, phase: str) -> dict[str, Any]:
+        try:
+            return self._preflight_extra_detected(phase) or {}
+        except Exception as exc:  # discovery chips are best effort and never fail a check
+            return {"extra_discovery_error": str(exc)[:300]}
+
     def _preflight_fix_hint(self, check_id: str, error: Exception | str) -> str:
         text = str(error).lower()
         port = self.source.port or DEFAULT_PORTS.get(self.engine, "")
@@ -402,6 +412,7 @@ class BaseDatabaseAdapter(ABC):
                         "permissions", "PASS", f"Passwordless connection succeeded; found {len(targets)} {self._preflight_target_label()}(s)")
                 elif err:
                     detected["discovery_error"] = err[:300]
+                detected.update(self._safe_extra_detected(phase))
             for cid in ("data", "permissions", "sample"):
                 results.setdefault(cid, self._preflight_item(cid, "PENDING", "Runs after you enter target details and click Run Agent Check."))
         elif not network_ok:
@@ -425,6 +436,7 @@ class BaseDatabaseAdapter(ABC):
                 detected["target_count"] = len(targets)
             elif err:
                 detected["discovery_error"] = err[:300]
+            detected.update(self._safe_extra_detected(phase))
 
         checks = [results[c] for c in PREFLIGHT_CHECK_ORDER if c in results and (c in wanted or phase == "env")]
         statuses = {c["status"] for c in checks}
@@ -894,6 +906,33 @@ class SnowflakeAdapter(DBAPIAdapter):
             cursor.execute("SHOW DATABASES")
             rows = self._rows(cursor)
         return [{"name": str(r.get("name")), "table_count": None} for r in rows if r.get("name")]
+
+    def _preflight_extra_detected(self, phase):
+        """1-click chips for schemas (SHOW SCHEMAS) and warehouses (SHOW WAREHOUSES)."""
+        extra: dict[str, Any] = {}
+        with self._cursor() as cursor:
+            database = str(self.source.database_name or "").strip()
+            try:
+                if database:
+                    cursor.execute(f"SHOW SCHEMAS IN DATABASE {self.quote_identifier(database)}")
+                else:
+                    cursor.execute("SHOW SCHEMAS")
+                schemas = [str(r.get("name")) for r in self._rows(cursor) if r.get("name")]
+                extra["available_schemas"] = [
+                    {"name": name, "field": "schema_name", "table_count": None}
+                    for name in schemas if name.upper() != "INFORMATION_SCHEMA"
+                ][:PREFLIGHT_TARGET_CAP * 4]
+            except Exception as exc:
+                extra["schema_discovery_error"] = str(exc)[:200]
+            try:
+                cursor.execute("SHOW WAREHOUSES")
+                extra["available_warehouses"] = [
+                    {"name": str(r.get("name")), "field": "warehouse", "state": r.get("state"), "size": r.get("size")}
+                    for r in self._rows(cursor) if r.get("name")
+                ][:PREFLIGHT_TARGET_CAP * 4]
+            except Exception as exc:
+                extra["warehouse_discovery_error"] = str(exc)[:200]
+        return extra
 
     def discover_catalog(self):
         schema = (self.source.schema_name or "PUBLIC").upper()
@@ -1607,7 +1646,7 @@ class RestApiAdapter(BaseDatabaseAdapter):
         base = self._base_url()
         suggestions: list[str] = []
         with self._http_client(timeout=6.0) as client:
-            for path in ("openapi.json", "swagger.json", ""):
+            for path in ("openapi.json", "swagger.json", "v3/api-docs", "swagger/v1/swagger.json", ""):
                 try:
                     resp = client.get(f"{base}/{path}" if path else base, headers=self._headers())
                     if resp.status_code >= 400:
@@ -1632,6 +1671,17 @@ class RestApiAdapter(BaseDatabaseAdapter):
                         elif isinstance(val, list) and val and isinstance(val[0], dict) and key not in suggestions:
                             suggestions.append(key)
         return [{"name": s, "table_count": None} for s in suggestions[:50]]
+
+    def _preflight_extra_detected(self, phase):
+        """https:// Base URL -> port 443 (no manual typing)."""
+        raw = str(self.source.server_name or "").strip().lower()
+        if raw.startswith("https://") and "://" in raw:
+            from urllib.parse import urlparse
+
+            explicit = urlparse(raw).port
+            if not explicit and int(self.source.port or 0) != 443:
+                return {"auto_filled": {"port": 443}}
+        return {}
 
     def count_rows(self, table: MigrationObject) -> int:
         rows, total_hint = self._fetch_endpoint_rows(table.object_name)
@@ -1922,7 +1972,14 @@ class AwsS3Adapter(BaseDatabaseAdapter):
 
     def preflight_passwordless(self):
         srv = str(self.source.server_name or "").strip()
-        return srv.startswith(("http://", "https://")) or bool(self.source.username and self.source.credential_ciphertext)
+        cfg = get_settings()
+        return (
+            srv.startswith(("http://", "https://"))
+            or bool(self.source.username and self.source.credential_ciphertext)
+            or bool(cfg.aws_access_key_id and cfg.aws_secret_access_key)
+            # ~/.aws profile only after the user clicked "Allow" on the consent card.
+            or bool(self.options.get("local_profile_allowed"))
+        )
 
     def _preflight_objects(self):
         bucket = self._bucket()
@@ -1936,6 +1993,21 @@ class AwsS3Adapter(BaseDatabaseAdapter):
     def _preflight_targets(self):
         resp = self._client().list_buckets()
         return [{"name": str(b.get("Name")), "table_count": None} for b in resp.get("Buckets", []) if b.get("Name")]
+
+    def _preflight_extra_detected(self, phase):
+        """Clickable folder prefixes inside the selected bucket (fills S3 Prefix / schema_name)."""
+        bucket = (self.source.database_name or "").strip().removeprefix("s3://").split("/")[0]
+        if not bucket:
+            return {}
+        prefix = self._prefix()
+        if prefix and not prefix.endswith("/"):
+            prefix = prefix.rsplit("/", 1)[0] + "/" if "/" in prefix else ""
+        resp = self._retry_s3(lambda: self._client().list_objects_v2(
+            Bucket=bucket, Prefix=prefix, Delimiter="/", MaxKeys=1000))
+        prefixes = [str(p.get("Prefix")) for p in resp.get("CommonPrefixes", []) if p.get("Prefix")]
+        return {"available_prefixes": [
+            {"name": p, "field": "schema_name", "table_count": None} for p in prefixes[:PREFLIGHT_TARGET_CAP * 4]
+        ]}
 
     def _find_table_objects(self, table_name: str) -> list[dict[str, str]]:
         matches = [o for o in self._list_data_objects() if o["table"].lower() == table_name.lower()]

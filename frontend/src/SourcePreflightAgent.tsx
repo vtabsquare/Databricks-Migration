@@ -56,6 +56,9 @@ type PreflightResult = {
   checks: PreflightCheck[];
   detected_defaults?: {
     available_targets?: Target[];
+    available_schemas?: Target[];
+    available_warehouses?: (Target & { state?: string | null; size?: string | null })[];
+    available_prefixes?: Target[];
     target_count?: number;
     auto_filled?: Record<string, any>;
     credential_imported?: boolean;
@@ -214,6 +217,9 @@ export default function SourcePreflightAgent(props: Props) {
             detected_defaults: {
               ...(res.detected_defaults || {}),
               ...(keepTargets ? { available_targets: prev!.detected_defaults!.available_targets, target_count: prev!.detected_defaults!.target_count } : {}),
+              ...(!res.detected_defaults?.available_warehouses?.length && prev?.detected_defaults?.available_warehouses?.length
+                ? { available_warehouses: prev.detected_defaults.available_warehouses }
+                : {}),
             },
             local_config: res.local_config === undefined ? prev?.local_config : res.local_config,
           };
@@ -378,6 +384,12 @@ export default function SourcePreflightAgent(props: Props) {
   const targets = result?.detected_defaults?.available_targets || [];
   const local = result?.local_config;
   const agent = agentState || result?.agent || null;
+  const detected = result?.detected_defaults || {};
+  const extraChipGroups: { key: string; title: string; field: string; items: Target[] }[] = [
+    { key: "schemas", title: `Schemas${form.database_name ? ` in ${form.database_name}` : ""} — click to select:`, field: "schema_name", items: detected.available_schemas || [] },
+    { key: "warehouses", title: "Warehouses — click to select:", field: "warehouse", items: detected.available_warehouses || [] },
+    { key: "prefixes", title: `Folders in ${form.database_name || "bucket"} — click to use as prefix:`, field: "schema_name", items: detected.available_prefixes || [] },
+  ].filter((g) => g.items.length > 0);
   const isCloud = spec.connectionMode.includes("No Local Connector");
   const targetNoun = engine === "BIGQUERY" ? "dataset" : engine === "AWS_S3" ? "bucket" : engine === "ORACLE" ? "schema" : engine === "REST_API" ? "endpoint" : "database";
 
@@ -618,6 +630,34 @@ export default function SourcePreflightAgent(props: Props) {
               </div>
             </div>
           )}
+
+          {/* Engine-specific 1-click chips: Snowflake schemas & warehouses, S3 folder prefixes */}
+          {extraChipGroups.map((group) => (
+            <div key={group.key} data-testid={`preflight-${group.key}`} style={{ marginTop: 8 }}>
+              <div style={sectionTitle}>
+                <Database size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                {group.title}
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {group.items.slice(0, 60).map((t) => {
+                  const field = t.field || group.field;
+                  const selected = String(form[field] || "").toLowerCase() === t.name.toLowerCase();
+                  return (
+                    <button
+                      key={`${group.key}:${t.name}`}
+                      type="button"
+                      onClick={() => applyTarget({ ...t, field })}
+                      disabled={!!running}
+                      style={{ ...smallBtn, borderColor: selected ? engineColor : "rgba(148,163,184,0.5)", background: selected ? `${engineColor}1f` : "#fff", color: "#0f172a" }}
+                    >
+                      {t.name}
+                      {"state" in t && (t as any).state && <span style={{ color: "#64748b", fontWeight: 500 }}>· {String((t as any).state).toLowerCase()}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
 
           {spec.quickTip && (
             <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "flex-start", padding: "8px 10px", borderRadius: 8, background: "rgba(234,179,8,0.12)", border: "1px solid rgba(234,179,8,0.45)", color: "#854d0e" }}>

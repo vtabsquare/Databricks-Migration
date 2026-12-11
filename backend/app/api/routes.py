@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import re
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Header, Response, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Header, Response, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func, update, delete
@@ -20,6 +20,7 @@ from app.services import bronze_ingestion
 from app.services import prompt_orchestration
 from app.services import prompt_promotion
 from app.services import master_orchestration
+from app.services import autopilot as autopilot_service
 from app.services import prompt_specification
 from app.services.type_compatibility import compatibility_catalog, transport_contract, transport_summary
 from app.services.deployment import (
@@ -181,6 +182,16 @@ class MasterMigrationExecuteIn(BaseModel):
     workflow_authorized: bool=False
     production_authorized: bool=False
     data_replacement_authorized: bool=False
+
+class AutopilotStartIn(BaseModel):
+    source_id: str
+    environment: str = "DEV"
+    auto_approve_dev: bool = True
+    use_ai: bool = True
+    replace_existing_data: bool = False
+    rediscover: bool = False
+    load_mode: str = "FULL_LOAD"
+    max_heal_attempts: int = 2
 
 class AutomatedPromotionAuthorizeIn(BaseModel):
     confirmation_text: str = ""
@@ -1230,6 +1241,43 @@ def master_migration_latest(project_id:str,db:Session=Depends(get_db),_=Depends(
             "execution":master_orchestration.latest_master_execution(db,project_id),
         }
     except Exception as e: _environment_error(e)
+
+
+def _autopilot_error(exc: Exception):
+    if isinstance(exc,LookupError): raise HTTPException(404,str(exc))
+    if isinstance(exc,PermissionError): raise HTTPException(403,str(exc))
+    if isinstance(exc,RuntimeError): raise HTTPException(409,str(exc))
+    if isinstance(exc,ValueError): raise HTTPException(400,str(exc))
+    raise HTTPException(500, f"{type(exc).__name__}: {exc}")
+
+@router.post("/projects/{project_id}/autopilot/start")
+def autopilot_start(project_id:str,data:AutopilotStartIn,background_tasks:BackgroundTasks,db:Session=Depends(get_db),user=Depends(auth)):
+    """1-click Autopilot: Discover -> Medallion -> Auto-Approve DEV -> Provision -> Deploy -> Row-count parity."""
+    actor=_admin_actor(user)
+    options=data.model_dump(exclude={"source_id"})
+    try:
+        run=autopilot_service.start_autopilot_run(db,project_id,data.source_id,actor,options)
+    except Exception as e: _autopilot_error(e)
+    background_tasks.add_task(autopilot_service.execute_autopilot_run_isolated,project_id,run["run_id"])
+    return {"run_id":run["run_id"],"status":run["status"],"run":run}
+
+@router.get("/projects/{project_id}/autopilot/latest")
+def autopilot_latest(project_id:str,db:Session=Depends(get_db),_=Depends(auth)):
+    return {"run":autopilot_service.latest_autopilot_run(db,project_id)}
+
+@router.get("/projects/{project_id}/autopilot/{run_id}")
+def autopilot_get(project_id:str,run_id:str,db:Session=Depends(get_db),_=Depends(auth)):
+    try: return autopilot_service.get_autopilot_run(db,project_id,run_id)
+    except Exception as e: _autopilot_error(e)
+
+@router.post("/projects/{project_id}/autopilot/{run_id}/resume")
+def autopilot_resume(project_id:str,run_id:str,background_tasks:BackgroundTasks,db:Session=Depends(get_db),user=Depends(auth)):
+    actor=_admin_actor(user)
+    try:
+        run=autopilot_service.resume_autopilot_run(db,project_id,run_id,actor)
+    except Exception as e: _autopilot_error(e)
+    background_tasks.add_task(autopilot_service.execute_autopilot_run_isolated,project_id,run_id)
+    return {"run_id":run_id,"status":run["status"],"run":run}
 
 
 @router.get("/projects/{project_id}/master-orchestration/current")

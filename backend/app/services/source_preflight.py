@@ -39,7 +39,7 @@ UNIVERSAL_PREFIX = "project:"
 
 _SECRET_KEYS = re.compile(r"^(password|passwd|pwd|secret|client_secret|token|access_token|refresh_token|id_token|private_key|private_key_id|credentials?|credential_upload|api_key|secret_access_key|aws_secret_access_key)$", re.I)
 _OPTION_FIELDS = ("ssl_mode", "charset", "service_name", "sid", "driver", "warehouse", "role", "account",
-                  "location", "endpoints", "data_path", "api_key_header")
+                  "location", "endpoints", "data_path", "api_key_header", "local_profile_allowed")
 
 
 # ---------------------------------------------------------------------------

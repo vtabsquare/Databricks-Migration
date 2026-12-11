@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -459,6 +460,228 @@ def _clean_group_order_by_aliases(sql: str) -> str:
     return sql
 
 
+# ---------------------------------------------------------------------------------------------
+# Runtime self-healing loop (Autopilot)
+#
+# Error taxonomy used by the Autopilot orchestrator and the SQL execution loop:
+#   TRANSIENT       -> exponential backoff retry; never burns an AI remediation attempt.
+#   FIXABLE         -> bounded AI remediation (max_heal_attempts per artifact), candidate SQL is
+#                      validated with sqlglot (dialect=databricks) before it is re-executed.
+#   HUMAN_BOUNDARY  -> halt immediately with an exact fix hint (quota, auth, IAM, stopped source,
+#                      missing secrets / consent). The run becomes NEEDS_HUMAN and can be resumed.
+# ---------------------------------------------------------------------------------------------
+
+ERROR_TRANSIENT = "TRANSIENT"
+ERROR_FIXABLE = "FIXABLE"
+ERROR_HUMAN_BOUNDARY = "HUMAN_BOUNDARY"
+ERROR_UNKNOWN = "UNKNOWN"
+
+DEFAULT_MAX_HEAL_ATTEMPTS = 2
+DEFAULT_MAX_TRANSIENT_RETRIES = 3
+
+_HUMAN_BOUNDARY_RULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("UC_RESOURCE_QUOTA_EXCEEDED", ("uc_resource_quota_exceeded", "resource_quota_exceeded", "quota exceeded",
+                                    "exceeded the maximum number of tables", "resource limit exceeded"),
+     "Databricks Unity Catalog quota reached (Free Edition allows ~500 tables per metastore). Drop unused "
+     "tables/schemas in the DEV catalog or upgrade the workspace, then click Resume Autopilot."),
+    ("AUTH_EXPIRED", ("invalid access token", "token is expired", "expired token", "token has expired",
+                      "invalid_token", "unauthenticated", "status code 401", "http 401", "401 unauthorized",
+                      "error 401", "(401)", "credential was not sent"),
+     "Authentication failed or the access token expired. Register a fresh Databricks personal access token "
+     "(Environment Setup → Databricks) or re-enter the source credentials, then click Resume Autopilot."),
+    ("PERMISSION_DENIED", ("permission_denied", "status code 403", "http 403", "403 forbidden", "error 403", "(403)",
+                           "accessdenied", "not authorized to perform", "insufficient_permissions",
+                           "does not have use catalog", "does not have create", "user does not have"),
+     "The identity is missing a required role / IAM permission (e.g. USE CATALOG, CREATE SCHEMA, or S3 read). "
+     "Ask an administrator to grant it, then click Resume Autopilot."),
+    ("SOURCE_UNAVAILABLE", ("sql server does not exist or access denied", "actively refused", "named pipes provider",
+                            "login timeout expired", "connector is offline", "agent is offline",
+                            "local connector agent did not respond", "server is not running",
+                            "could not connect to server", "errno 10061", "errno 111"),
+     "The source database (or the local migration-agent) is stopped or unreachable. Start the database / "
+     "migration-agent.exe, then click Resume Autopilot."),
+    ("MISSING_SECRET", ("save the project databricks configuration", "token is not registered",
+                        "databricks token is required", "no databricks token", "token secret", "is not configured", "password is required",
+                        "credentials are required", "unable to locate credentials"),
+     "A required secret is missing. Enter it in the Studio (secrets are never auto-generated), then click "
+     "Resume Autopilot."),
+)
+_CONSENT_HINT = (
+    "This step needs an explicit human approval (data replacement / destructive change / consent). Review "
+    "and approve it in the Studio, then click Resume Autopilot."
+)
+
+_TRANSIENT_MARKERS = (
+    "timed out", "timeout", "read timed out", "connect timeout", "eof occurred in violation of protocol",
+    "unexpected_eof", "unexpected eof", "ssl: ", "sslerror", "tls", "connection reset", "connection aborted",
+    "remotedisconnected", "broken pipe", "503", "service unavailable", "temporarily_unavailable",
+    "temporarily unavailable", "warehouse starting", "warehouse is starting", "warehouse is not running",
+    "starting up", "429", "too many requests", "rate limit", "try again later",
+)
+
+_FIXABLE_MARKERS = (
+    "parse_syntax_error", "syntax error", "datatype_mismatch", "data type mismatch", "unresolved_column",
+    "cannot be resolved", "table_or_view_not_found", "cannot be found", "cast_invalid_input",
+    "wrong_num_args", "unresolved_routine", "invalid_identifier", "missing_group_by", "ambiguous_reference",
+    "delta_merge_unresolved_expression",
+)
+
+
+def classify_runtime_error(error: Exception | str) -> dict[str, Any]:
+    """Classify a runtime failure into the Autopilot error taxonomy with an exact fix hint."""
+    text = str(error or "")
+    low = text.lower()
+    if isinstance(error, HumanBoundaryError):
+        return {"kind": ERROR_HUMAN_BOUNDARY, "code": error.code, "fix_hint": error.fix_hint, "message": text[:1000]}
+    for code, markers, hint in _HUMAN_BOUNDARY_RULES:
+        if any(marker in low for marker in markers):
+            return {"kind": ERROR_HUMAN_BOUNDARY, "code": code, "fix_hint": hint, "message": text[:1000]}
+    if isinstance(error, PermissionError):
+        return {"kind": ERROR_HUMAN_BOUNDARY, "code": "CONSENT_REQUIRED", "fix_hint": _CONSENT_HINT,
+                "message": text[:1000]}
+    upper_code = next((m.upper() for m in _FIXABLE_MARKERS if m in low and "_" in m), None)
+    if any(marker in low for marker in _FIXABLE_MARKERS):
+        return {"kind": ERROR_FIXABLE, "code": upper_code or "SQL_ANALYSIS_ERROR",
+                "fix_hint": "Generated SQL failed analysis; Autopilot will attempt a validated AI patch.",
+                "message": text[:1000]}
+    if isinstance(error, (TimeoutError, ConnectionError)) or any(marker in low for marker in _TRANSIENT_MARKERS):
+        return {"kind": ERROR_TRANSIENT, "code": "TRANSIENT_NETWORK_OR_WAREHOUSE",
+                "fix_hint": "Transient network / warehouse cold-start error; retrying with exponential backoff.",
+                "message": text[:1000]}
+    return {"kind": ERROR_UNKNOWN, "code": "UNCLASSIFIED", "message": text[:1000],
+            "fix_hint": "Review the failing step's log, correct the artifact or configuration, then click Resume Autopilot."}
+
+
+class HumanBoundaryError(RuntimeError):
+    """Raised when execution must stop for a human-only action (quota, auth, IAM, secrets, consent)."""
+
+    def __init__(self, code: str, fix_hint: str, original: Exception | str | None = None):
+        self.code = code
+        self.fix_hint = fix_hint
+        self.original = str(original or "")
+        super().__init__(f"{code}: {self.original or fix_hint}")
+
+
+def validate_patched_sql(sql: str) -> str | None:
+    """Return an error string when the candidate SQL does not parse as Databricks SQL."""
+    try:
+        import sqlglot
+
+        for statement in split_sql(sql) or [sql]:
+            if statement.strip():
+                sqlglot.parse_one(statement.rstrip(";"), read="databricks")
+    except Exception as exc:  # sqlglot.errors.ParseError and friends
+        return f"Candidate SQL failed sqlglot validation: {str(exc)[:300]}"
+    if not str(sql or "").strip():
+        return "Candidate SQL is empty"
+    return None
+
+
+def execute_with_self_healing(
+    statement: str,
+    *,
+    execute,
+    remediate=None,
+    schema_snapshot: dict[str, Any] | None = None,
+    initial_error: Exception | None = None,
+    max_heal_attempts: int = DEFAULT_MAX_HEAL_ATTEMPTS,
+    max_transient_retries: int = DEFAULT_MAX_TRANSIENT_RETRIES,
+    backoff_base: float = 1.0,
+    sleep=None,
+    on_event=None,
+    target: str | None = None,
+) -> dict[str, Any]:
+    """Bounded runtime self-healing loop around one Databricks SQL statement.
+
+    Returns ``{"sql": <final sql>, "heal_attempts": n, "transient_retries": n, "healed": bool}``.
+    Raises ``HumanBoundaryError`` for non-recoverable boundaries, or the last error once the
+    heal budget is exhausted.
+    """
+    import time as _time
+
+    sleeper = sleep or _time.sleep
+    emit = on_event or (lambda event: None)
+    current = statement
+    heal_attempts = 0
+    transient_retries = 0
+    pending_error = initial_error
+    while True:
+        if pending_error is None:
+            try:
+                execute(current, safe_retry=False)
+                healed = current != statement
+                if healed:
+                    emit({"type": "SELF_HEALED", "target": target, "attempt": heal_attempts,
+                          "message": f"Patched SQL executed successfully after {heal_attempts} AI remediation attempt(s).",
+                          "patched_sql": current[:4000]})
+                return {"sql": current, "heal_attempts": heal_attempts,
+                        "transient_retries": transient_retries, "healed": healed}
+            except Exception as exc:  # noqa: BLE001 - classified below
+                pending_error = exc
+        error, pending_error = pending_error, None
+        info = classify_runtime_error(error)
+        if info["kind"] == ERROR_TRANSIENT and transient_retries < max_transient_retries:
+            delay = backoff_base * (2 ** transient_retries)
+            transient_retries += 1
+            emit({"type": "TRANSIENT_RETRY", "target": target, "attempt": transient_retries, "delay_seconds": delay,
+                  "message": f"Transient error, retry {transient_retries}/{max_transient_retries} in {delay:.1f}s: {info['message'][:200]}"})
+            sleeper(delay)
+            continue
+        if info["kind"] == ERROR_HUMAN_BOUNDARY:
+            emit({"type": "NEEDS_HUMAN", "target": target, "code": info["code"], "message": info["fix_hint"]})
+            if isinstance(error, HumanBoundaryError):
+                raise error
+            raise HumanBoundaryError(info["code"], info["fix_hint"], error) from error
+        if info["kind"] == ERROR_FIXABLE and remediate is not None and heal_attempts < max_heal_attempts:
+            heal_attempts += 1
+            emit({"type": "HEALING", "target": target, "attempt": heal_attempts, "code": info["code"],
+                  "message": f"AI remediation attempt {heal_attempts}/{max_heal_attempts} for {info['code']}: {info['message'][:200]}"})
+            try:
+                candidate = remediate(current, str(error), schema_snapshot or {})
+            except Exception as rem_exc:  # noqa: BLE001
+                emit({"type": "HEAL_FAILED", "target": target, "attempt": heal_attempts,
+                      "message": f"AI remediation unavailable: {str(rem_exc)[:200]}"})
+                raise error
+            candidate = str(candidate or "").strip()
+            invalid = validate_patched_sql(candidate)
+            if invalid:
+                emit({"type": "HEAL_REJECTED", "target": target, "attempt": heal_attempts, "message": invalid})
+                if heal_attempts >= max_heal_attempts:
+                    raise error
+                pending_error = error
+                continue
+            current = candidate.rstrip(";") + ";"
+            continue
+        raise error
+
+
+_autopilot_healing: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "autopilot_healing", default=None
+)
+
+
+@contextmanager
+def autopilot_healing_context(
+    *, remediate=None, schema_snapshot: dict[str, Any] | None = None, on_event=None,
+    max_heal_attempts: int = DEFAULT_MAX_HEAL_ATTEMPTS, max_transient_retries: int = DEFAULT_MAX_TRANSIENT_RETRIES,
+    backoff_base: float = 1.0, sleep=None,
+):
+    """Enable the bounded runtime self-healing loop for SQL executed inside this block."""
+    token = _autopilot_healing.set({
+        "remediate": remediate, "schema_snapshot": schema_snapshot, "on_event": on_event,
+        "max_heal_attempts": max_heal_attempts, "max_transient_retries": max_transient_retries,
+        "backoff_base": backoff_base, "sleep": sleep,
+    })
+    try:
+        yield
+    finally:
+        _autopilot_healing.reset(token)
+
+
+def autopilot_healing_active() -> bool:
+    return _autopilot_healing.get() is not None
+
+
 def _safe_execute_with_auto_healing(
     db: Session, sql: str, allow_destructive: bool = False, *,
     project_id: str | None = None, run_id: str | None = None,
@@ -821,8 +1044,34 @@ def _safe_execute_with_auto_healing(
                 break
 
         if not healed_successfully and last_error:
-            raise last_error
+            healing = _autopilot_healing.get()
+            if healing is None:
+                raise last_error
+            # Autopilot: deterministic healing is exhausted -> bounded transient/AI self-healing loop.
+            outcome = execute_with_self_healing(
+                cur_stmt, execute=execute, initial_error=last_error,
+                remediate=healing.get("remediate"), schema_snapshot=healing.get("schema_snapshot"),
+                max_heal_attempts=healing.get("max_heal_attempts", DEFAULT_MAX_HEAL_ATTEMPTS),
+                max_transient_retries=healing.get("max_transient_retries", DEFAULT_MAX_TRANSIENT_RETRIES),
+                backoff_base=healing.get("backoff_base", 1.0), sleep=healing.get("sleep"),
+                on_event=healing.get("on_event"), target=_statement_target(cur_stmt),
+            )
+            if outcome["healed"]:
+                repairs.append({
+                    "type": "AI_SELF_HEALING",
+                    "original_sql": statement,
+                    "patched_sql": outcome["sql"],
+                    "reason": f"Autopilot self-healed after {outcome['heal_attempts']} validated AI remediation attempt(s)",
+                })
     return repairs
+
+
+def _statement_target(sql: str) -> str | None:
+    match = re.search(
+        r"(?is)\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|FUNCTION|PROCEDURE)(?:\s+IF\s+NOT\s+EXISTS)?|MERGE\s+INTO|INSERT\s+(?:INTO|OVERWRITE))\s+([`\"A-Za-z0-9_.]+)",
+        sql or "",
+    )
+    return match.group(1).replace("`", "") if match else None
 
 
 def _apply_table_schema_policy(db: Session, project_id: str, obj: MigrationObject, mapping: MigrationMapping,

@@ -1646,3 +1646,43 @@ def remediate_one_artifact(
         "auto_approved": False,
         "auto_deployed": False,
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# Runtime self-healing (Autopilot): patch one failing Databricks statement.
+# ---------------------------------------------------------------------------------------------
+
+RUNTIME_HEAL_SCHEMA_CHAR_LIMIT = 12000
+
+
+def _compact_schema_snapshot(schema_snapshot: dict[str, Any] | None) -> str:
+    text = json.dumps(schema_snapshot or {}, default=str, sort_keys=True)
+    if len(text) > RUNTIME_HEAL_SCHEMA_CHAR_LIMIT:
+        text = text[:RUNTIME_HEAL_SCHEMA_CHAR_LIMIT] + "...(truncated)"
+    return text
+
+
+def build_runtime_heal_prompt(sql: str, error: str, schema_snapshot: dict[str, Any] | None) -> str:
+    return (
+        "You are repairing ONE Databricks SQL statement that failed at runtime during an automated DEV "
+        "migration. Fix only what the error requires; keep the target object name, columns and semantics.\n"
+        "Rules:\n"
+        "- Output Databricks SQL (Spark SQL dialect) only; never add DROP, TRUNCATE or DELETE.\n"
+        "- For DATATYPE_MISMATCH use explicit CAST/TRY_CAST; for UNRESOLVED_COLUMN use a column that exists in the "
+        "schema snapshot; for TABLE_OR_VIEW_NOT_FOUND reference an existing relation from the snapshot.\n"
+        "- Respond with a JSON object: {\"patched_sql\": \"...\", \"explanation\": \"...\"}.\n\n"
+        f"FAILED SQL:\n{sql}\n\nERROR:\n{str(error)[:4000]}\n\n"
+        f"SOURCE/TARGET SCHEMA SNAPSHOT (JSON):\n{_compact_schema_snapshot(schema_snapshot)}\n"
+    )
+
+
+def heal_failed_sql(sql: str, error: str, schema_snapshot: dict[str, Any] | None = None) -> str:
+    """Ask the governed LLM provider for a patched statement (validated by the caller with sqlglot)."""
+    result, _provider, _model = call_structured_llm(build_runtime_heal_prompt(sql, error, schema_snapshot))
+    patched = _strip_markdown_fence(str(result.get("patched_sql") or result.get("sql") or "")).strip()
+    if not patched:
+        raise RuntimeError("AI provider returned no patched_sql")
+    upper = patched.upper()
+    if any(token in upper for token in ("DROP TABLE", "DROP VIEW", "DROP SCHEMA", "TRUNCATE TABLE", "DELETE FROM")):
+        raise RuntimeError("AI patch introduced a destructive statement and was rejected")
+    return patched

@@ -2603,27 +2603,13 @@ def main():
     AGENT_TELEMETRY["studio_url"] = url
     AGENT_TELEMETRY["status"] = "ONLINE & STREAMING"
 
-    # Launch Local Embedded Visual Web Dashboard
+    # Local Visual Web GUI (localhost:8585) disabled: progress is tracked directly in Migration AI Studio.
     print(f"  Agent Build: {AGENT_BUILD_VERSION}")
-    dashboard_port = start_dashboard_server(args.dashboard_port)
-    if dashboard_port:
-        dashboard_url = f"http://localhost:{dashboard_port}"
-        print(f"  Visual Web GUI:  {dashboard_url}")
-        print("-" * 68)
-        print("Universal Connector started. Keep this process running.")
-        print(f"Opening Local Dashboard at: {dashboard_url}")
-        print(f"[Tip] If browser does not open automatically, visit: {dashboard_url}")
-        print("Press Ctrl+C to stop.")
-        print("=" * 68 + "\n")
-        try:
-            webbrowser.open(dashboard_url)
-        except Exception:
-            pass
-    else:
-        print("-" * 68)
-        print("Universal Connector started. Keep this process running.")
-        print("Press Ctrl+C to stop.")
-        print("=" * 68 + "\n")
+    print("-" * 68)
+    print("Universal Connector started. Keep this process running.")
+    print("Track live progress directly inside the Migration AI Studio web app.")
+    print("Press Ctrl+C to stop.")
+    print("=" * 68 + "\n")
 
     backoff = ReconnectBackoff()
     cloud_ready = threading.Event()

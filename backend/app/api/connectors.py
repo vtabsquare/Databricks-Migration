@@ -528,6 +528,9 @@ def source_preflight(project_id: str, data: PreflightIn, db: Session = Depends(g
         local_config = preflight_svc.detect_local_config(engine)
         if data.use_local_config and local_config:
             cfg = preflight_svc.apply_local_config(engine, cfg, local_config)
+            if engine == "AWS_S3" and local_config.get("credential_available"):
+                # Explicit "Allow": boto3 may use the local ~/.aws profile for bucket discovery.
+                cfg = {**cfg, "local_profile_allowed": True}
     src = preflight_svc.transient_source(project_id, cfg, draft or base)
     result = preflight_svc.run_direct(src, phase, data.check_ids)
     if data.use_local_config and local_config:

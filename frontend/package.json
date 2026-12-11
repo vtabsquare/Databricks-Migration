@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node tests/prompt-native-contract.mjs",
+    "test": "node tests/prompt-native-contract.mjs && node tests/autopilot-contract.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -71,6 +71,16 @@ import {
 
 import SourceConnectorControl from "./SourceConnectorControl";
 import SourcePreflightAgent, { type PreflightGate } from "./SourcePreflightAgent";
+import AutopilotDrawer, { type AutopilotRun } from "./AutopilotDrawer";
+import { Rocket } from "lucide-react";
+
+/** REST API: an https:// Base URL without an explicit :port implies 443 (zero manual typing). */
+function withRestAutoPort<T extends { engine: string; server_name: string; port: number }>(form: T): T {
+  if (form.engine !== "REST_API") return form;
+  const url = form.server_name.trim();
+  if (/^https:\/\//i.test(url) && !/^https:\/\/[^/]+:\d+/i.test(url) && form.port !== 443) return { ...form, port: 443 };
+  return form;
+}
 import LandingPage from "./LandingPage";
 import WorkspacePhaseStepper from "./WorkspacePhaseStepper";
 import { ApiStatusPanel } from "./ApiStatusPanel";
@@ -1476,6 +1486,51 @@ function AppInner({
   const [bqShowRawJson, setBqShowRawJson] = useState<boolean>(false);
   const [preflightGate, setPreflightGate] = useState<PreflightGate>({ allPass: false, running: false, stale: false, draftSourceId: null });
   const [preflightRunSignal, setPreflightRunSignal] = useState(0);
+  const [autopilot, setAutopilot] = useState<{ runId: string; initial: AutopilotRun | null; hidden?: boolean } | null>(null);
+  const lastAutopilotSyncRef = useRef<string>("");
+  const handleAutopilotRunUpdate = useCallback((run: AutopilotRun) => {
+    const stages = run?.stages || [];
+    const focusStage =
+      stages.find((s) => s.status === "RUNNING" || s.status === "HEALING") ||
+      stages.find((s) => s.status === "NEEDS_HUMAN" || s.status === "FAILED") ||
+      stages.find((s) => s.key === run?.current_stage) ||
+      (run?.status === "COMPLETED" ? stages[stages.length - 1] : undefined);
+    const stageKey = focusStage?.key || run?.current_stage || "";
+    const stageMap: Record<string, string> = {
+      DISCOVER: "Discovery",
+      PLAN_MEDALLION: "Medallion Design",
+      APPROVE_DEV: "Reviews",
+      PROVISION_DEV: "Environment Setup",
+      DEPLOY_DEV: "Deployment",
+      VALIDATE_PARITY: "Deployment",
+    };
+    const targetPage = stageMap[stageKey];
+    const syncToken = `${run.run_id}:${stageKey}:${focusStage?.status || run.status}`;
+    if (syncToken !== lastAutopilotSyncRef.current) {
+      lastAutopilotSyncRef.current = syncToken;
+      if (targetPage) setPage(targetPage);
+      refresh().catch(() => undefined);
+    }
+  }, []);
+  useEffect(() => {
+    // Reattach to the project's latest Autopilot run (e.g. after a browser refresh).
+    if (!pid) {
+      setAutopilot(null);
+      return;
+    }
+    let cancelled = false;
+    setAutopilot(null); // never show another project's run
+    api<{ run: AutopilotRun | null }>(`/projects/${pid}/autopilot/latest`)
+      .then((res) => {
+        if (cancelled || !res?.run) return;
+        const latest = res.run;
+        setAutopilot((prev) => (prev?.runId === latest.run_id ? prev : { runId: latest.run_id, initial: latest, hidden: true }));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [pid]);
   const [testedSource, setTestedSource] = useState<Source | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [testTimestamp, setTestTimestamp] = useState<string>("");
@@ -2987,7 +3042,7 @@ function AppInner({
     };
   }
 
-  async function handleCreateSource(e?: React.FormEvent) {
+  async function handleCreateSource(e?: React.FormEvent, opts: { runAutopilot?: boolean } = {}) {
     if (e) e.preventDefault();
     if (!pid) return;
     const basePayload = buildSourcePayload();
@@ -3008,12 +3063,23 @@ function AppInner({
         });
         setMsg(`Source profile "${profile_name}" updated successfully.`);
       } else {
-        await api(`/projects/${pid}/sources`, {
+        const created: any = await api(`/projects/${pid}/sources`, {
           method: "POST",
           body: JSON.stringify(payload),
         });
         setMsg(`Source profile "${profile_name}" added successfully.`);
         tour.notify("source-created");
+        if (opts.runAutopilot && created?.id) {
+          // 1-click Autopilot: Discover → Medallion AI → Auto-Approve DEV → Provision → Deploy → Row-Count Validation.
+          const started: any = await api(`/projects/${pid}/autopilot/start`, {
+            method: "POST",
+            body: JSON.stringify({ source_id: created.id, environment: "DEV", auto_approve_dev: true }),
+          });
+          lastAutopilotSyncRef.current = "";
+          setPage("Discovery");
+          setAutopilot({ runId: started.run_id, initial: started.run || null });
+          setMsg(`Source "${profile_name}" saved — Full Autopilot (DEV) started.`);
+        }
       }
       setEditingSource(null);
       setNewSourceModalOpen(false);
@@ -7491,6 +7557,8 @@ function AppInner({
                 );
               })()}
 
+
+
               {/* Add Source Modal */}
               {newSourceModalOpen && (
                 <div
@@ -7704,7 +7772,7 @@ function AppInner({
                                   <input
                                     value={newSourceForm.server_name}
                                     placeholder="e.g. xy12345.us-east-1.snowflakecomputing.com"
-                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                                    onChange={(e) => setNewSourceForm(withRestAutoPort({ ...newSourceForm, server_name: e.target.value }))}
                                   />
                                 </div>
                                 <div className="project-form-group" style={{ marginBottom: 0 }}>
@@ -7840,7 +7908,7 @@ function AppInner({
                                   <input
                                     value={newSourceForm.server_name}
                                     placeholder="e.g. us-east-1 or https://s3.us-east-1.amazonaws.com"
-                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                                    onChange={(e) => setNewSourceForm(withRestAutoPort({ ...newSourceForm, server_name: e.target.value }))}
                                   />
                                 </div>
                                 <div className="project-form-group" style={{ marginBottom: 0 }}>
@@ -7887,7 +7955,7 @@ function AppInner({
                                   <input
                                     value={newSourceForm.server_name}
                                     placeholder="e.g. https://dummyjson.com or http://127.0.0.1:9000"
-                                    onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                                    onChange={(e) => setNewSourceForm(withRestAutoPort({ ...newSourceForm, server_name: e.target.value }))}
                                   />
                                 </div>
                                 <div className="project-form-group" style={{ marginBottom: 0 }}>
@@ -7929,7 +7997,7 @@ function AppInner({
                             type="text"
                             placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : newSourceForm.engine === "BIGQUERY" ? "bigquery.googleapis.com" : newSourceForm.engine === "REST_API" ? "e.g. http://127.0.0.1:9000 or https://dummyjson.com" : newSourceForm.engine === "AWS_S3" ? "e.g. us-east-1 or ap-south-1" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
                             value={newSourceForm.server_name}
-                            onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
+                            onChange={(e) => setNewSourceForm(withRestAutoPort({ ...newSourceForm, server_name: e.target.value }))}
                             required
                           />
                         </div>
@@ -8442,6 +8510,19 @@ function AppInner({
                           {editingSource ? <Pencil size={15} /> : preflightGate.allPass ? <Plus size={15} /> : <Lock size={15} />}
                           {editingSource ? "Save Changes" : "Add Source"}
                         </button>
+                        {!editingSource && preflightGate.allPass && (
+                          <button
+                            type="button"
+                            className="btn-primary-blue"
+                            data-testid="autopilot-start"
+                            disabled={busy || preflightGate.running || preflightGate.stale}
+                            onClick={() => handleCreateSource(undefined, { runAutopilot: true })}
+                            title="Save this source and run Discover → Medallion AI → Auto-Approve DEV → Provision → Deploy → Row-Count Validation automatically (DEV only)"
+                            style={{ background: "linear-gradient(135deg, #1d4ed8, #7e22ce)" }}
+                          >
+                            <Rocket size={15} /> Save &amp; Run Full Autopilot (DEV)
+                          </button>
+                        )}
                       </div>
                     </form>
                     )}
@@ -14895,7 +14976,7 @@ function AppInner({
                 <span className="action-rail-stage-context">({stageInfo.context})</span>
               </div>
 
-              <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <button
                   className={`action-rail-btn-forward ${isDemoAccount && page === "Projects" ? "tour-action-highlight" : ""}`}
                   disabled={stageInfo.forwardDisabled || busy}
@@ -14919,6 +15000,57 @@ function AppInner({
                   <span>{stageInfo.forwardText}</span>
                   <ArrowRight size={14} />
                 </button>
+                {autopilot && pid && autopilot.hidden && (
+                  <button
+                    type="button"
+                    data-testid="autopilot-reopen"
+                    onClick={() => setAutopilot({ ...autopilot, hidden: false })}
+                    title="Open Autopilot Agent live progress panel"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "4px 14px 4px 7px",
+                      borderRadius: 999,
+                      border: "2px solid #ffffff",
+                      cursor: "pointer",
+                      color: "#ffffff",
+                      background: "linear-gradient(135deg, #2563eb 0%, #6d28d9 100%)",
+                      boxShadow: "0 4px 16px rgba(37,99,235,0.35), 0 0 0 1px rgba(124,58,237,0.22)",
+                      transition: "transform 0.15s ease, box-shadow 0.15s ease",
+                    }}
+                  >
+                    <svg width="30" height="30" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+                      <circle cx="18" cy="18" r="17" fill="rgba(255,255,255,0.14)" />
+                      <line x1="18" y1="4.5" x2="18" y2="8.5" stroke="#e0e7ff" strokeWidth="2" strokeLinecap="round" />
+                      <circle cx="18" cy="4" r="1.8" fill="#38bdf8" />
+                      <rect x="8.5" y="9" width="19" height="16" rx="8" fill="#eef2ff" />
+                      <circle cx="7.5" cy="17" r="2" fill="#c7d2fe" />
+                      <circle cx="28.5" cy="17" r="2" fill="#c7d2fe" />
+                      <rect x="11.2" y="12.5" width="13.6" height="8.5" rx="4.2" fill="#0f172a" />
+                      <circle cx="15" cy="16.8" r="2" fill="#38bdf8" />
+                      <circle cx="21" cy="16.8" r="2" fill="#38bdf8" />
+                      <path d="M14 27c1.2 1.8 6.8 1.8 8 0" stroke="#c7d2fe" strokeWidth="2" strokeLinecap="round" />
+                      <path d="M6 9l1-2 1 2 2 1-2 1-1 2-1-2-2-1 2-1z" fill="#e0e7ff" />
+                    </svg>
+                    <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", lineHeight: 1.15 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: "-0.01em" }}>Autopilot Agent</span>
+                      <span
+                        style={{
+                          marginTop: 2,
+                          fontSize: 9.5,
+                          fontWeight: 600,
+                          padding: "1px 7px",
+                          borderRadius: 999,
+                          background: "rgba(15,23,42,0.42)",
+                          color: "#e0e7ff",
+                        }}
+                      >
+                        AI-Powered Execution
+                      </span>
+                    </span>
+                  </button>
+                )}
               </div>
             </footer>
           );
@@ -15059,6 +15191,19 @@ function AppInner({
           </div>
         )}
       </main>
+
+      {autopilot && pid && !autopilot.hidden && (
+        <AutopilotDrawer
+          projectId={pid}
+          runId={autopilot.runId}
+          initialRun={autopilot.initial}
+          onClose={() => setAutopilot({ ...autopilot, hidden: true })}
+          onRunUpdate={handleAutopilotRunUpdate}
+          onFinished={() => {
+            refresh().catch(() => undefined);
+          }}
+        />
+      )}
 
       {/* Floating In-View Toast Notification System */}
       {msg && (
