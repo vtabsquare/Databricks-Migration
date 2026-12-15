@@ -39,8 +39,9 @@ function notifyActivity(delta: number) {
   }
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  notifyActivity(1);
+/** `quiet` requests (background polling) don't trigger the global loading animation. */
+export async function api<T>(path: string, { quiet = false, ...init }: RequestInit & { quiet?: boolean } = {}): Promise<T> {
+  if (!quiet) notifyActivity(1);
   try {
     const h = new Headers(init.headers);
     if (!h.has('Content-Type')) h.set('Content-Type', 'application/json');
@@ -70,7 +71,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (!r.ok) throw new Error(payload.detail || r.statusText || `HTTP ${r.status}`);
     return payload as T;
   } finally {
-    notifyActivity(-1);
+    if (!quiet) notifyActivity(-1);
   }
 }
 

@@ -18,25 +18,31 @@ deployed by Autopilot.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models.canonical import MigrationRunStep
 from app.models.entities import (
+    CanonicalRecord,
     MigrationClassification,
     MigrationColumn,
+    MigrationConsumer,
+    MigrationDependency,
     MigrationMapping,
     MigrationMedallionEdge,
     MigrationMedallionNode,
     MigrationObject,
     MigrationProject,
     MigrationRun,
+    MigrationSemanticDefinition,
     MigrationSource,
     MigrationStageArtifact,
     MigrationStageArtifactVersion,
@@ -83,7 +89,11 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "rediscover": False,
     "load_mode": "FULL_LOAD",
     "max_heal_attempts": deployment.DEFAULT_MAX_HEAL_ATTEMPTS,
+    # Co-Pilot scope: {"include": [...], "exclude": [...]} object-name patterns, and targets the user chose to skip.
+    "object_filter": None,
+    "skip_targets": [],
 }
+PAUSED_CODE = "PAUSED_BY_USER"
 
 # Indirections so tests (and future runtimes) can swap time/backoff behaviour.
 _sleep: Callable[[float], None] = time.sleep
@@ -222,6 +232,7 @@ def normalize_options(options: dict[str, Any] | None) -> dict[str, Any]:
     merged["replace_existing_data"] = bool(merged.get("replace_existing_data"))
     merged["rediscover"] = bool(merged.get("rediscover"))
     merged["load_mode"] = str(merged.get("load_mode") or "FULL_LOAD").upper()
+    merged["skip_targets"] = [str(x) for x in merged.get("skip_targets") or []]
     try:
         merged["max_heal_attempts"] = max(0, min(int(merged.get("max_heal_attempts")), 5))
     except (TypeError, ValueError):
@@ -318,21 +329,32 @@ def latest_autopilot_run(db: Session, project_id: str) -> dict[str, Any] | None:
     return None
 
 
-def resume_autopilot_run(db: Session, project_id: str, run_id: str, actor: str) -> dict[str, Any]:
-    """Re-queue a FAILED / NEEDS_HUMAN (or stale) run from its failed step."""
+def resume_autopilot_run(
+    db: Session, project_id: str, run_id: str, actor: str, *,
+    from_stage: str | None = None, option_updates: dict[str, Any] | None = None, interrupted: bool = False,
+) -> dict[str, Any]:
+    """Re-queue a FAILED / NEEDS_HUMAN (or stale) run from its failed step.
+
+    ``from_stage`` also re-runs an earlier, already completed stage and everything after it. ``interrupted``
+    is for a caller that has proof the worker executing the run is gone (e.g. the server restarted).
+    """
     state = _load_state(db, run_id)
     if not state or state.get("project_id") != project_id:
         raise LookupError(f"Autopilot run {run_id} not found")
-    stale_active = state["status"] in ACTIVE_STATUSES and _is_stale(state)
+    stale_active = state["status"] in ACTIVE_STATUSES and (interrupted or _is_stale(state))
     if state["status"] not in RESUMABLE_STATUSES and not stale_active:
         raise ValueError(f"Autopilot run cannot be resumed in status {state['status']}")
     other = active_autopilot_run(db, project_id)
     if other and other["run_id"] != run_id:
         raise RuntimeError(f"Autopilot run {other['run_id']} is already {other['status']} for this project")
-    _enforce_environment_policy(normalize_options(state.get("options")))
+    state["options"] = normalize_options({**(state.get("options") or {}), **(option_updates or {})})
+    _enforce_environment_policy(state["options"])
+    rerun = set(STAGE_KEYS[STAGE_KEYS.index(from_stage):]) if from_stage else set()
+    if rerun:
+        state["current_stage"] = from_stage
     for key in STAGE_KEYS:
         stage = state["stages"][key]
-        if stage["status"] != STATUS_COMPLETED:
+        if stage["status"] != STATUS_COMPLETED or key in rerun:
             stage.update({"status": STATUS_PENDING, "error": None, "fix_hint": None})
     state.update({"status": STATUS_PENDING, "needs_human": None, "error": None, "ended_at": None,
                   "resume_count": int(state.get("resume_count") or 0) + 1})
@@ -389,6 +411,7 @@ def autopilot_view(state: dict[str, Any]) -> dict[str, Any]:
         "events": state.get("events", []),
         "self_healing_events": [e for e in state.get("events", []) if e.get("type") in heal_types],
         "parity": state.get("parity"),
+        "discovered": state.get("discovered") or [],
     }
 
 
@@ -401,8 +424,10 @@ def _event(event_type: str, stage: str | None, message: str, **extra: Any) -> di
 
 
 class _Context:
-    def __init__(self, db: Session, state: dict[str, Any]):
+    def __init__(self, db: Session, state: dict[str, Any],
+                 observer: Callable[[dict[str, Any], dict[str, Any]], None] | None = None):
         self.db = db
+        self._observer = observer
         self.state = state
         self.project_id: str = state["project_id"]
         self.run_id: str = state["run_id"]
@@ -413,6 +438,15 @@ class _Context:
         self._catalog: str | None = None
 
     # -- trace ----------------------------------------------------------------------------------
+    def notify(self, event: dict[str, Any]) -> None:
+        """Tell the caller (the Co-Pilot) about an event. An observer can never break the migration."""
+        if self._observer is None:
+            return
+        try:
+            self._observer(event, self.state)
+        except Exception:  # noqa: BLE001
+            pass
+
     def log(self, message: str) -> None:
         stage = self.state["stages"][self.stage]
         stage["logs"].append(f"{_now()[11:19]} {message}"[:600])
@@ -436,6 +470,7 @@ class _Context:
                 self.state["status"] = STATUS_RUNNING
             stage["logs"].append(f"{_now()[11:19]} [{evt['type']}] {evt['message']}"[:600])
         _save_state(self.db, self.state)
+        self.notify(evt)
 
     # -- shared lookups -------------------------------------------------------------------------
     def source(self) -> MigrationSource:
@@ -505,14 +540,21 @@ def _remediator(options: dict[str, Any]):
     return lambda sql, error, schema: ai_remediation.heal_failed_sql(sql, error, schema)
 
 
-def execute_autopilot_run(db: Session, project_id: str, run_id: str) -> dict[str, Any]:
-    """Execute (or continue) a run from the first stage that is not COMPLETED."""
+def execute_autopilot_run(
+    db: Session, project_id: str, run_id: str, *,
+    observer: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Execute (or continue) a run from the first stage that is not COMPLETED.
+
+    ``should_stop`` is checked between stages, never inside one, so a pause can't leave a half-written table.
+    """
     state = _load_state(db, run_id)
     if not state or state.get("project_id") != project_id:
         raise LookupError(f"Autopilot run {run_id} not found")
     if state["status"] in {STATUS_COMPLETED}:
         return autopilot_view(state)
-    ctx = _Context(db, state)
+    ctx = _Context(db, state, observer)
     _enforce_environment_policy(ctx.options)
     state.update({"status": STATUS_RUNNING, "started_at": state.get("started_at") or _now(), "ended_at": None})
     state["events"].append(_event("RUN_STARTED", None, "Autopilot executing Stages 3 → 8 in DEV."))
@@ -524,11 +566,15 @@ def execute_autopilot_run(db: Session, project_id: str, run_id: str) -> dict[str
             continue
         ctx.stage = key
         state["current_stage"] = key
+        if should_stop is not None and should_stop():
+            return _halt(ctx, STATUS_NEEDS_HUMAN, PAUSED_CODE, "Paused at your request. Resume when you are ready.",
+                         f"Paused before {stage['label']}.")
         stage.update({"status": STATUS_RUNNING, "attempts": int(stage.get("attempts") or 0) + 1,
                       "started_at": _now(), "ended_at": None, "error": None, "fix_hint": None})
         state["status"] = STATUS_RUNNING
         state["events"].append(_event("STAGE_STARTED", key, f"{stage['label']} started."))
         _save_state(db, state)
+        ctx.notify(state["events"][-1])
 
         outcome = _run_stage(ctx, key)
         if outcome is not None:
@@ -537,6 +583,7 @@ def execute_autopilot_run(db: Session, project_id: str, run_id: str) -> dict[str
         stage.update({"status": STATUS_COMPLETED, "ended_at": _now()})
         state["events"].append(_event("STAGE_COMPLETED", key, f"{stage['label']} completed."))
         _save_state(db, state)
+        ctx.notify(state["events"][-1])
 
     state.update({"status": STATUS_COMPLETED, "ended_at": _now(), "current_stage": None})
     state["events"].append(_event("RUN_COMPLETED", None, "Autopilot completed all DEV stages with row-count parity."))
@@ -602,6 +649,71 @@ def _run_stage(ctx: _Context, key: str) -> dict[str, Any] | None:
 # Stage handlers
 # ------------------------------------------------------------------------------------------------
 
+def _name_matches(schema: str, name: str, pattern: str) -> bool:
+    """``orders`` matches Orders / dbo.Orders / order; ``*temp*`` is a wildcard."""
+    pattern = str(pattern or "").strip().strip('`"[]').lower()
+    if not pattern:
+        return False
+    plain, full = name.lower(), f"{schema}.{name}".lower()
+    if any(ch in pattern for ch in "*?"):
+        return fnmatch.fnmatchcase(plain, pattern) or fnmatch.fnmatchcase(full, pattern)
+    if pattern in (plain, full):
+        return True
+    squash = lambda value: re.sub(r"[^a-z0-9]", "", value)  # noqa: E731
+    singular = lambda value: value[:-3] + "y" if value.endswith("ies") else value.removesuffix("s")  # noqa: E731
+    return singular(squash(pattern)) == singular(squash(plain))
+
+
+def object_in_scope(schema: str, name: str, object_filter: dict[str, Any] | None) -> bool:
+    include = (object_filter or {}).get("include") or []
+    exclude = (object_filter or {}).get("exclude") or []
+    if any(_name_matches(schema, name, p) for p in exclude):
+        return False
+    return not include or any(_name_matches(schema, name, p) for p in include)
+
+
+def reset_dev_design(db: Session, project_id: str, object_ids: list[str] | None = None) -> None:
+    """Forget generated DEV plan rows (all, or only those of the given objects). Databricks is never touched."""
+    nodes = select(MigrationMedallionNode.id).where(
+        MigrationMedallionNode.project_id == project_id, MigrationMedallionNode.environment == "DEV")
+    mappings = delete(MigrationMapping).where(
+        MigrationMapping.project_id == project_id, MigrationMapping.environment == "DEV")
+    if object_ids is not None:
+        nodes = nodes.where(MigrationMedallionNode.source_object_id.in_(object_ids))
+        mappings = mappings.where(MigrationMapping.object_id.in_(object_ids))
+    node_ids = list(db.scalars(nodes).all())
+    if node_ids:
+        for model, column in ((MigrationStageArtifactVersion, MigrationStageArtifactVersion.node_id),
+                              (MigrationStageArtifact, MigrationStageArtifact.node_id),
+                              (MigrationMedallionEdge, MigrationMedallionEdge.from_node_id),
+                              (MigrationMedallionEdge, MigrationMedallionEdge.to_node_id),
+                              (MigrationMedallionNode, MigrationMedallionNode.id)):
+            db.execute(delete(model).where(model.project_id == project_id, column.in_(node_ids))
+                       .execution_options(synchronize_session=False))
+    db.execute(mappings.execution_options(synchronize_session=False))
+    db.commit()
+    db.expire_all()
+
+
+def remove_objects(db: Session, project_id: str, object_ids: list[str]) -> None:
+    """Take discovered objects out of the project's catalog. The source database is never touched."""
+    if not object_ids:
+        return
+    reset_dev_design(db, project_id, object_ids)
+    for model in (MigrationColumn, MigrationDependency, MigrationClassification, MigrationSemanticDefinition,
+                  MigrationMapping, CanonicalRecord):
+        db.execute(delete(model).where(model.project_id == project_id, model.object_id.in_(object_ids))
+                   .execution_options(synchronize_session=False))
+    db.execute(delete(MigrationConsumer).where(
+        MigrationConsumer.project_id == project_id, MigrationConsumer.producer_object_id.in_(object_ids),
+    ).execution_options(synchronize_session=False))
+    db.execute(delete(MigrationObject).where(
+        MigrationObject.project_id == project_id, MigrationObject.id.in_(object_ids),
+    ).execution_options(synchronize_session=False))
+    db.commit()
+    db.expire_all()
+
+
 def _discover_snapshot(ctx: _Context, src: MigrationSource) -> dict[str, Any]:
     """Same routing as the Discovery page: local agent for private engines, direct adapter for cloud."""
     from app.services.demo_mock import get_demo_mock_snapshot, is_demo_user
@@ -654,6 +766,20 @@ def _stage_discover(ctx: _Context) -> dict[str, Any]:
             "Discovery found no tables or views. Check the database/schema selection and read permissions, "
             "then click Resume Autopilot.",
         )
+    if not reused:
+        # Remembered before the selection is applied, so the Co-Pilot can widen it again later.
+        ctx.state["discovered"] = [{"schema": o.schema_name, "name": o.object_name, "type": o.object_type}
+                                   for o in objects[:2000]]
+    object_filter = ctx.options.get("object_filter") or {}
+    out_of_scope = [o for o in objects if not object_in_scope(o.schema_name, o.object_name, object_filter)]
+    if out_of_scope:
+        if len(out_of_scope) == len(objects):
+            raise AutopilotNeedsHuman(
+                "FILTER_MATCHED_NOTHING",
+                "None of the discovered objects match your table selection. Change the selection, then try again.")
+        remove_objects(ctx.db, ctx.project_id, [o.id for o in out_of_scope])
+        ctx.log(f"Your table selection keeps {len(objects) - len(out_of_scope)} object(s) and leaves out {len(out_of_scope)}.")
+        objects = ctx.objects()
     classified = {c.object_id for c in ctx.db.scalars(select(MigrationClassification).where(
         MigrationClassification.project_id == ctx.project_id)).all()}
     unclassified = [o.id for o in objects if o.id not in classified]
@@ -678,7 +804,7 @@ def _stage_discover(ctx: _Context) -> dict[str, Any]:
     tables = sum(1 for o in objects if o.object_type == "TABLE")
     ctx.log(f"{len(objects)} object(s) ready ({tables} table(s)); target catalog {ctx.catalog()}.")
     return {"objects": len(objects), "tables": tables, "reused": reused, "counts": counts,
-            "classified": len(unclassified), "catalog": ctx.catalog()}
+            "classified": len(unclassified), "catalog": ctx.catalog(), "left_out": len(out_of_scope)}
 
 
 def _stage_plan_medallion(ctx: _Context) -> dict[str, Any]:
@@ -729,12 +855,22 @@ def _stage_plan_medallion(ctx: _Context) -> dict[str, Any]:
 
 def _prune_unready_dev_artifacts(ctx: _Context, bad_items: list[dict[str, Any]]) -> list[str]:
     """Delete ungrounded / user-input-blocked DEV artifacts so grounded objects can complete migration."""
-    removed_fqns: list[str] = []
-    art_ids = [str(item["artifact_id"]) for item in bad_items if item.get("artifact_id")]
-    node_ids = [str(item["node_id"]) for item in bad_items if item.get("node_id")]
-    for item in bad_items:
-        if item.get("target_fqn"):
-            removed_fqns.append(str(item["target_fqn"]))
+    # The validation report identifies artifacts by version only, so resolve the artifact and node from the
+    # current list, then follow the lineage: a view built on a removed object can't be deployed either.
+    current = medallion.list_medallion_artifacts(ctx.db, ctx.project_id, environment="DEV")
+    by_version = {a["artifact_version_id"]: a for a in current}
+    node_ids = {str(item.get("node_id") or (by_version.get(item.get("artifact_version_id")) or {}).get("node_id") or "")
+                for item in bad_items} - {""}
+    edges = [(e.from_node_id, e.to_node_id) for e in ctx.db.scalars(select(MigrationMedallionEdge).where(
+        MigrationMedallionEdge.project_id == ctx.project_id, MigrationMedallionEdge.environment == "DEV")).all()]
+    grew = True
+    while grew:
+        downstream = {to for source, to in edges if source in node_ids} - node_ids
+        node_ids |= downstream
+        grew = bool(downstream)
+    removed = [a for a in current if a["node_id"] in node_ids]
+    art_ids = [str(a["artifact_id"]) for a in removed]
+    removed_fqns = [str(a["target_fqn"]) for a in removed]
     if art_ids:
         for ver in ctx.db.scalars(select(MigrationStageArtifactVersion).where(
             MigrationStageArtifactVersion.project_id == ctx.project_id,
@@ -763,14 +899,21 @@ def _prune_unready_dev_artifacts(ctx: _Context, bad_items: list[dict[str, Any]])
 
 
 def _stage_approve_dev(ctx: _Context) -> dict[str, Any]:
-    report = medallion.medallion_validation_report(ctx.db, ctx.project_id, environment="DEV")
     pruned: list[str] = []
+    skip = {t.replace("`", "").lower() for t in ctx.options["skip_targets"]}
+    if skip:
+        skipped = [a for a in medallion.list_medallion_artifacts(ctx.db, ctx.project_id, environment="DEV")
+                   if str(a["target_fqn"]).replace("`", "").lower() in skip]
+        if skipped:
+            pruned.extend(_prune_unready_dev_artifacts(ctx, skipped))
+            ctx.log(f"Left out {len(pruned)} artifact(s) you chose to skip.")
+    report = medallion.medallion_validation_report(ctx.db, ctx.project_id, environment="DEV")
     if report.get("status") != "PASSED":
         failed = report.get("failed_artifacts") or []
         if ctx.options["auto_approve_dev"] and failed:
             pruned.extend(_prune_unready_dev_artifacts(ctx, failed))
             ctx.log(
-                f"Removed {len(failed)} ungrounded/invalid DEV artifact(s) needing user input "
+                f"Removed {len(pruned)} ungrounded/invalid DEV artifact(s) needing user input "
                 f"({', '.join(pruned[:5])}); continuing with remaining grounded artifacts."
             )
             ctx.emit({

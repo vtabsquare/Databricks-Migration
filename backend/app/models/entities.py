@@ -443,6 +443,22 @@ class RequirementArtifactTrace(Base, ProjectScoped):
     __table_args__ = (UniqueConstraint("spec_version_id", "request_id", name="uq_requirement_trace_version"),)
 
 
+class AgentSession(Base):
+    """One interactive Co-Pilot conversation. It starts before a project exists, so project_id is nullable."""
+    __tablename__ = "agent_session"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    owner: Mapped[str] = mapped_column(String(255), index=True)
+    workspace_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="WAITING_USER_INPUT", index=True)
+    # Compare-and-set counter: the request thread and the worker thread both write state_json.
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    state_json: Mapped[str] = mapped_column(Text, default="{}")
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class MigrationSchedule(Base, ProjectScoped):
     __tablename__ = "migration_schedule"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

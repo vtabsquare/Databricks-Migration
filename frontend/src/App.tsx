@@ -67,12 +67,14 @@ import {
   Info,
   Mail,
   CheckSquare,
+  Sun,
+  Moon,
 } from "lucide-react";
 
 import SourceConnectorControl from "./SourceConnectorControl";
 import SourcePreflightAgent, { type PreflightGate } from "./SourcePreflightAgent";
-import AutopilotDrawer, { type AutopilotRun } from "./AutopilotDrawer";
-import { Rocket } from "lucide-react";
+import AgentCoPilotDrawer, { type AgentSync } from "./AgentCoPilotDrawer";
+import { Bot } from "lucide-react";
 
 /** REST API: an https:// Base URL without an explicit :port implies 443 (zero manual typing). */
 function withRestAutoPort<T extends { engine: string; server_name: string; port: number }>(form: T): T {
@@ -568,7 +570,7 @@ const moduleMap: any = {
   Administration: "administration",
 };
 
-const BUILD_VERSION = "2.5.0 REMEDIATION_1";
+const BUILD_VERSION = "3.0.0 AI_COPILOT";
 
 function EyeIcon({ size = 18 }: { size?: number }) {
   return (
@@ -725,361 +727,449 @@ function Login({ done, onBack }: { done: () => void; onBack?: () => void }) {
     }
   }
 
+  const modeTitle =
+    mode === "login"
+      ? "Sign in"
+      : mode === "register_email"
+      ? "Create account"
+      : mode === "reset_email"
+      ? "Reset password"
+      : mode === "verify_otp"
+      ? "Verify email"
+      : isResetFlow
+      ? "Set new password"
+      : "Set password";
+
+  const modeSubtitle =
+    mode === "login"
+      ? "Use your work account to continue."
+      : mode === "register_email"
+      ? "Enter your work email to receive a 6-digit verification code."
+      : mode === "reset_email"
+      ? "Enter your registered email to receive a 6-digit reset code."
+      : mode === "verify_otp"
+      ? "Enter the 6-digit code sent to your inbox."
+      : "Choose a strong password (minimum 12 characters).";
+
   return (
-    <div className="login">
-      <div className="login-card">
-        <div className="brandmark">MF</div>
-        <h1>Migration Factory</h1>
-        <p>Enterprise SQL Server → Databricks Control Plane</p>
+    <div className="login-split">
+      {/* Left Hero Panel (App Existing Dark Navy Palette) */}
+      <div className="login-hero">
+        <div className="login-hero-brand">
+          <div className="brandmark" style={{ width: 34, height: 34, fontSize: 13 }}>MF</div>
+          <span>Migration Studio</span>
+        </div>
 
-        {mode === "login" && (
-          <>
-            <input
-              value={u}
-              onChange={(e) => setU(e.target.value)}
-              placeholder="Username or Email"
-              disabled={loading}
-            />
-            <div style={{ position: "relative", width: "100%", margin: "6px 0" }}>
-              <input
-                value={p}
-                type={showLoginPassword ? "text" : "password"}
-                onChange={(e) => setP(e.target.value)}
-                placeholder="Password"
-                onKeyDown={(e) => e.key === "Enter" && handleLogin()}
-                disabled={loading}
-                style={{ width: "100%", paddingRight: 42, margin: 0 }}
-              />
-              <button
-                type="button"
-                onClick={() => setShowLoginPassword(!showLoginPassword)}
-                style={{
-                  position: "absolute",
-                  right: 8,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  background: "transparent",
-                  border: "none",
-                  padding: "6px",
-                  margin: 0,
-                  width: "auto",
-                  boxShadow: "none",
-                  cursor: "pointer",
-                  color: "#64748b",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-                title={showLoginPassword ? "Hide password" : "Show password"}
-              >
-                {showLoginPassword ? <EyeOffIcon /> : <EyeIcon />}
-              </button>
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 2, marginBottom: 8 }}>
-              <a
-                href="#forgot"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setErr("");
-                  setInfo("");
-                  setIsResetFlow(true);
-                  setMode("reset_email");
-                }}
-                style={{ fontSize: 12, color: "#38bdf8", fontWeight: 600, textDecoration: "none", cursor: "pointer" }}
-              >
-                Forgot Password?
-              </a>
-            </div>
-            <button onClick={handleLogin} disabled={loading}>
-              {loading ? "Signing in..." : "Sign in"}
-            </button>
+        <div className="login-hero-copy">
+          <h1>Migrate to the Databricks Lakehouse with confidence.</h1>
+          <p>
+            AI-assisted Bronze, Silver and Gold modeling with approvals and full audit at every stage.
+          </p>
+        </div>
 
-            <div style={{ margin: "14px 0 10px 0", display: "flex", alignItems: "center", gap: 10 }}>
-              <div style={{ flex: 1, height: 1, background: "rgba(255, 255, 255, 0.1)" }} />
-              <span style={{ fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.5 }}>or</span>
-              <div style={{ flex: 1, height: 1, background: "rgba(255, 255, 255, 0.1)" }} />
-            </div>
+        <div className="login-hero-trust">
+          <span>Credentials encrypted</span>
+          <span>Outbound-only agent</span>
+          <span>Full audit trail</span>
+        </div>
+      </div>
 
+      {/* Right Sign-In Form Panel */}
+      <div className="login-form-pane">
+        <div className="login-form-box">
+          {onBack && (
             <button
               type="button"
-              onClick={async () => {
-                setErr("");
-                setInfo("");
-                setLoading(true);
-                try {
-                  const r: any = await api("/demo/token");
-                  if (r?.access_token) {
-                    localStorage.setItem("mf_token", r.access_token);
-                    done();
-                  }
-                } catch (e: any) {
-                  setErr(e.message);
-                } finally {
-                  setLoading(false);
-                }
-              }}
-              disabled={loading}
+              onClick={onBack}
               style={{
-                background: "rgba(37, 99, 235, 0.12)",
-                border: "1px solid rgba(37, 99, 235, 0.4)",
-                color: "#60a5fa",
+                background: "transparent",
+                border: "none",
+                padding: 0,
+                marginBottom: 14,
+                color: "#3267f5",
+                fontSize: 12.5,
                 fontWeight: 600,
-                width: "100%",
-                padding: "10px",
-                borderRadius: 8,
                 cursor: "pointer",
-                fontSize: 13,
-                transition: "all 0.15s ease",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
               }}
             >
-              🚀 Continue as Demo User (Instant Access)
+              ← Back to overview
             </button>
+          )}
 
-            <div style={{ marginTop: 14, textAlign: "center" }}>
-              <span style={{ fontSize: 13, color: "#94a3b8" }}>New user? </span>
-              <a
-                href="#register"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setErr("");
-                  setInfo("");
-                  setIsResetFlow(false);
-                  setMode("register_email");
-                }}
-                style={{ fontSize: 13, color: "#38bdf8", fontWeight: 700, textDecoration: "underline", cursor: "pointer" }}
-              >
-                Register New User
-              </a>
-            </div>
-          </>
-        )}
+          <h2>{modeTitle}</h2>
+          <p className="login-form-subtitle">{modeSubtitle}</p>
 
-        {mode === "register_email" && (
-          <>
-            <div style={{ marginBottom: 12, fontSize: 13, color: "#94a3b8", textAlign: "center" }}>
-              Enter your email to receive a 6-digit registration code via Brevo.
-            </div>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Enter your email address"
-              onKeyDown={(e) => e.key === "Enter" && handleRequestOtp()}
-              disabled={loading}
-              autoFocus
-            />
-            <button onClick={handleRequestOtp} disabled={loading}>
-              {loading ? "Sending code..." : "Send Verification Code"}
-            </button>
-            <div style={{ marginTop: 14, textAlign: "center" }}>
-              <a
-                href="#login"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setErr("");
-                  setInfo("");
-                  setMode("login");
-                }}
-                style={{ fontSize: 13, color: "#38bdf8", fontWeight: 500, textDecoration: "none", cursor: "pointer" }}
-              >
-                ← Back to Sign in
-              </a>
-            </div>
-          </>
-        )}
+          {mode === "login" && (
+            <>
+              <label className="login-field-label" htmlFor="login-username">Work email</label>
+              <input
+                id="login-username"
+                value={u}
+                onChange={(e) => setU(e.target.value)}
+                placeholder="name@company.com"
+                disabled={loading}
+              />
 
-        {mode === "reset_email" && (
-          <>
-            <div style={{ marginBottom: 12, fontSize: 13, color: "#94a3b8", textAlign: "center" }}>
-              Enter your registered email to receive a 6-digit password reset code.
-            </div>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Enter your email address"
-              onKeyDown={(e) => e.key === "Enter" && handleRequestResetOtp()}
-              disabled={loading}
-              autoFocus
-            />
-            <button onClick={handleRequestResetOtp} disabled={loading}>
-              {loading ? "Sending reset code..." : "Send Reset Code"}
-            </button>
-            <div style={{ marginTop: 14, textAlign: "center" }}>
-              <a
-                href="#login"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setErr("");
-                  setInfo("");
-                  setMode("login");
-                }}
-                style={{ fontSize: 13, color: "#38bdf8", fontWeight: 500, textDecoration: "none", cursor: "pointer" }}
-              >
-                ← Back to Sign in
-              </a>
-            </div>
-          </>
-        )}
-
-        {mode === "verify_otp" && (
-          <>
-            <div style={{ marginBottom: 12, fontSize: 13, color: "#94a3b8", textAlign: "center" }}>
-              A 6-digit code was sent to <strong style={{ color: "#38bdf8" }}>{email}</strong>
-            </div>
-
-            <div
-              style={{
-                background: "rgba(245, 158, 11, 0.1)",
-                border: "1px solid rgba(245, 158, 11, 0.35)",
-                borderRadius: 8,
-                padding: "10px 12px",
-                marginBottom: 16,
-                fontSize: 12,
-                color: "#fef3c7",
-                lineHeight: 1.5,
-                textAlign: "left",
-              }}
-            >
-              <div style={{ fontWeight: 700, color: "#fbbf24", marginBottom: 3, display: "flex", alignItems: "center", gap: 6 }}>
-                <span>📬</span>
-                <span>Check Spam / Junk Folder!</span>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "12px 0 6px" }}>
+                <label className="login-field-label" htmlFor="login-password" style={{ margin: 0 }}>Password</label>
+                <a
+                  href="#forgot"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setErr("");
+                    setInfo("");
+                    setIsResetFlow(true);
+                    setMode("reset_email");
+                  }}
+                  style={{ fontSize: 12, color: "#3267f5", fontWeight: 600, textDecoration: "none", cursor: "pointer" }}
+                >
+                  Forgot password?
+                </a>
               </div>
-              Automated emails from Brevo may land in your <strong>Spam</strong> or <strong>Promotions</strong> folder. If you don't see the email within 1 minute, please check there.
-            </div>
+              <div style={{ position: "relative", width: "100%" }}>
+                <input
+                  id="login-password"
+                  value={p}
+                  type={showLoginPassword ? "text" : "password"}
+                  onChange={(e) => setP(e.target.value)}
+                  placeholder="••••••••"
+                  onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+                  disabled={loading}
+                  style={{ width: "100%", paddingRight: 42 }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword(!showLoginPassword)}
+                  style={{
+                    position: "absolute",
+                    right: 8,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    background: "transparent",
+                    border: "none",
+                    padding: "6px",
+                    margin: 0,
+                    width: "auto",
+                    boxShadow: "none",
+                    cursor: "pointer",
+                    color: "#64748b",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  title={showLoginPassword ? "Hide password" : "Show password"}
+                >
+                  {showLoginPassword ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
 
-            <input
-              type="text"
-              maxLength={6}
-              value={otp}
-              onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-              placeholder="Enter 6-digit OTP code"
-              style={{ textAlign: "center", fontSize: 20, letterSpacing: 6, fontWeight: 700 }}
-              onKeyDown={(e) => e.key === "Enter" && handleVerifyOtp()}
-              disabled={loading}
-              autoFocus
-            />
-            <button onClick={handleVerifyOtp} disabled={loading}>
-              {loading ? "Verifying..." : "Verify & Continue"}
-            </button>
-            <div style={{ marginTop: 14, display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-              <a
-                href="#resend"
-                onClick={(e) => {
-                  e.preventDefault();
-                  if (isResetFlow) {
-                    handleRequestResetOtp();
-                  } else {
-                    handleRequestOtp();
+              <button className="login-primary-btn" onClick={handleLogin} disabled={loading}>
+                {loading ? "Signing in..." : "Sign in"}
+              </button>
+
+              <div className="login-form-footer" style={{ marginTop: 14 }}>
+                Forgot password? Contact your administrator or{" "}
+                <a
+                  href="#forgot-inline"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setErr("");
+                    setInfo("");
+                    setIsResetFlow(true);
+                    setMode("reset_email");
+                  }}
+                  style={{ color: "#3267f5", fontWeight: 600, textDecoration: "none" }}
+                >
+                  reset via email
+                </a>
+                .
+              </div>
+
+              <div style={{ margin: "16px 0 12px", display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ flex: 1, height: 1, background: "#e3e9f2" }} />
+                <span style={{ fontSize: 11, color: "#8fa0b5", textTransform: "uppercase", letterSpacing: 0.5 }}>or</span>
+                <div style={{ flex: 1, height: 1, background: "#e3e9f2" }} />
+              </div>
+
+              <button
+                type="button"
+                className="login-secondary-btn"
+                onClick={async () => {
+                  setErr("");
+                  setInfo("");
+                  setLoading(true);
+                  try {
+                    const r: any = await api("/demo/token");
+                    if (r?.access_token) {
+                      localStorage.setItem("mf_token", r.access_token);
+                      done();
+                    }
+                  } catch (e: any) {
+                    setErr(e.message);
+                  } finally {
+                    setLoading(false);
                   }
                 }}
-                style={{ color: "#38bdf8", textDecoration: "none", cursor: "pointer" }}
+                disabled={loading}
               >
-                Resend Code
-              </a>
-              <a
-                href="#change_email"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setErr("");
-                  setInfo("");
-                  setMode(isResetFlow ? "reset_email" : "register_email");
-                }}
-                style={{ color: "#94a3b8", textDecoration: "none", cursor: "pointer" }}
-              >
-                Change Email
-              </a>
-            </div>
-          </>
-        )}
+                Continue as Demo User (Instant Access)
+              </button>
 
-        {mode === "set_password" && (
-          <>
-            <div style={{ marginBottom: 12, fontSize: 13, color: "#94a3b8", textAlign: "center" }}>
-              {isResetFlow ? "Reset password for " : "Create a secure password for "}
-              <strong style={{ color: "#38bdf8" }}>{email}</strong>
-            </div>
-            <div style={{ position: "relative", width: "100%", margin: "6px 0" }}>
+              <div className="login-form-footer" style={{ marginTop: 14 }}>
+                New user?{" "}
+                <a
+                  href="#register"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setErr("");
+                    setInfo("");
+                    setIsResetFlow(false);
+                    setMode("register_email");
+                  }}
+                  style={{ color: "#3267f5", fontWeight: 700, textDecoration: "underline", cursor: "pointer" }}
+                >
+                  Register New User
+                </a>
+              </div>
+            </>
+          )}
+
+          {mode === "register_email" && (
+            <>
+              <label className="login-field-label" htmlFor="reg-email">Work email</label>
               <input
-                type={showNewPassword ? "text" : "password"}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Create Password (min. 12 characters)"
+                id="reg-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+                onKeyDown={(e) => e.key === "Enter" && handleRequestOtp()}
                 disabled={loading}
                 autoFocus
-                style={{ width: "100%", paddingRight: 42, margin: 0 }}
               />
-              <button
-                type="button"
-                onClick={() => setShowNewPassword(!showNewPassword)}
-                style={{
-                  position: "absolute",
-                  right: 8,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  background: "transparent",
-                  border: "none",
-                  padding: "6px",
-                  margin: 0,
-                  width: "auto",
-                  boxShadow: "none",
-                  cursor: "pointer",
-                  color: "#64748b",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-                title={showNewPassword ? "Hide password" : "Show password"}
-              >
-                {showNewPassword ? <EyeOffIcon /> : <EyeIcon />}
+              <button className="login-primary-btn" onClick={handleRequestOtp} disabled={loading}>
+                {loading ? "Sending code..." : "Send Verification Code"}
               </button>
-            </div>
-            <div style={{ position: "relative", width: "100%", margin: "6px 0" }}>
-              <input
-                type={showConfirmPassword ? "text" : "password"}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Confirm Password"
-                onKeyDown={(e) => e.key === "Enter" && handleSetPassword()}
-                disabled={loading}
-                style={{ width: "100%", paddingRight: 42, margin: 0 }}
-              />
-              <button
-                type="button"
-                onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                style={{
-                  position: "absolute",
-                  right: 8,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  background: "transparent",
-                  border: "none",
-                  padding: "6px",
-                  margin: 0,
-                  width: "auto",
-                  boxShadow: "none",
-                  cursor: "pointer",
-                  color: "#64748b",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-                title={showConfirmPassword ? "Hide password" : "Show password"}
-              >
-                {showConfirmPassword ? <EyeOffIcon /> : <EyeIcon />}
-              </button>
-            </div>
-            <button onClick={handleSetPassword} disabled={loading}>
-              {loading ? "Saving Password..." : isResetFlow ? "Reset Password & Sign In" : "Set Password & Sign In"}
-            </button>
-          </>
-        )}
+              <div className="login-form-footer">
+                <a
+                  href="#login"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setErr("");
+                    setInfo("");
+                    setMode("login");
+                  }}
+                  style={{ color: "#3267f5", fontWeight: 600, textDecoration: "none", cursor: "pointer" }}
+                >
+                  ← Back to Sign in
+                </a>
+              </div>
+            </>
+          )}
 
-        {info && <div style={{ background: "rgba(16, 185, 129, 0.15)", border: "1px solid #10b981", color: "#34d399", padding: "8px 12px", borderRadius: 6, fontSize: 12, marginTop: 12 }}>{info}</div>}
-        {err && <div className="error">{err}</div>}
-        <small>
-          {mode === "login" ? "Use the administrator created by scripts/bootstrap_admin.py or register a new user." : "Brevo Transactional Email Verification"} · Build {BUILD_VERSION}
-        </small>
+          {mode === "reset_email" && (
+            <>
+              <label className="login-field-label" htmlFor="reset-email">Registered email</label>
+              <input
+                id="reset-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+                onKeyDown={(e) => e.key === "Enter" && handleRequestResetOtp()}
+                disabled={loading}
+                autoFocus
+              />
+              <button className="login-primary-btn" onClick={handleRequestResetOtp} disabled={loading}>
+                {loading ? "Sending reset code..." : "Send Reset Code"}
+              </button>
+              <div className="login-form-footer">
+                <a
+                  href="#login"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setErr("");
+                    setInfo("");
+                    setMode("login");
+                  }}
+                  style={{ color: "#3267f5", fontWeight: 600, textDecoration: "none", cursor: "pointer" }}
+                >
+                  ← Back to Sign in
+                </a>
+              </div>
+            </>
+          )}
+
+          {mode === "verify_otp" && (
+            <>
+              <div style={{ marginBottom: 12, fontSize: 13, color: "#4f5d72" }}>
+                Code sent to <strong style={{ color: "#152033" }}>{email}</strong>
+              </div>
+
+              <div
+                style={{
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  borderRadius: 8,
+                  padding: "10px 12px",
+                  marginBottom: 14,
+                  fontSize: 12,
+                  color: "#78350f",
+                  lineHeight: 1.5,
+                }}
+              >
+                <div style={{ fontWeight: 700, color: "#b45309", marginBottom: 3 }}>
+                  Check Spam / Junk Folder
+                </div>
+                Automated emails may land in your <strong>Spam</strong> or <strong>Promotions</strong> folder.
+              </div>
+
+              <label className="login-field-label" htmlFor="otp-code">6-digit verification code</label>
+              <input
+                id="otp-code"
+                type="text"
+                maxLength={6}
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                placeholder="000000"
+                style={{ textAlign: "center", fontSize: 20, letterSpacing: 6, fontWeight: 700 }}
+                onKeyDown={(e) => e.key === "Enter" && handleVerifyOtp()}
+                disabled={loading}
+                autoFocus
+              />
+              <button className="login-primary-btn" onClick={handleVerifyOtp} disabled={loading}>
+                {loading ? "Verifying..." : "Verify & Continue"}
+              </button>
+              <div style={{ marginTop: 14, display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                <a
+                  href="#resend"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (isResetFlow) handleRequestResetOtp();
+                    else handleRequestOtp();
+                  }}
+                  style={{ color: "#3267f5", fontWeight: 600, textDecoration: "none", cursor: "pointer" }}
+                >
+                  Resend Code
+                </a>
+                <a
+                  href="#change_email"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setErr("");
+                    setInfo("");
+                    setMode(isResetFlow ? "reset_email" : "register_email");
+                  }}
+                  style={{ color: "#6f7e94", textDecoration: "none", cursor: "pointer" }}
+                >
+                  Change Email
+                </a>
+              </div>
+            </>
+          )}
+
+          {mode === "set_password" && (
+            <>
+              <div style={{ marginBottom: 12, fontSize: 13, color: "#4f5d72" }}>
+                {isResetFlow ? "Reset password for " : "Create a secure password for "}
+                <strong style={{ color: "#152033" }}>{email}</strong>
+              </div>
+              <label className="login-field-label" htmlFor="new-pw">Password</label>
+              <div style={{ position: "relative", width: "100%" }}>
+                <input
+                  id="new-pw"
+                  type={showNewPassword ? "text" : "password"}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min. 12 characters"
+                  disabled={loading}
+                  autoFocus
+                  style={{ width: "100%", paddingRight: 42 }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword(!showNewPassword)}
+                  style={{
+                    position: "absolute",
+                    right: 8,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    background: "transparent",
+                    border: "none",
+                    padding: "6px",
+                    margin: 0,
+                    width: "auto",
+                    boxShadow: "none",
+                    cursor: "pointer",
+                    color: "#64748b",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  title={showNewPassword ? "Hide password" : "Show password"}
+                >
+                  {showNewPassword ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+              <label className="login-field-label" htmlFor="confirm-pw">Confirm password</label>
+              <div style={{ position: "relative", width: "100%" }}>
+                <input
+                  id="confirm-pw"
+                  type={showConfirmPassword ? "text" : "password"}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  onKeyDown={(e) => e.key === "Enter" && handleSetPassword()}
+                  disabled={loading}
+                  style={{ width: "100%", paddingRight: 42 }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                  style={{
+                    position: "absolute",
+                    right: 8,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    background: "transparent",
+                    border: "none",
+                    padding: "6px",
+                    margin: 0,
+                    width: "auto",
+                    boxShadow: "none",
+                    cursor: "pointer",
+                    color: "#64748b",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  title={showConfirmPassword ? "Hide password" : "Show password"}
+                >
+                  {showConfirmPassword ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+              <button className="login-primary-btn" onClick={handleSetPassword} disabled={loading}>
+                {loading ? "Saving Password..." : isResetFlow ? "Reset Password & Sign In" : "Set Password & Sign In"}
+              </button>
+            </>
+          )}
+
+          {info && (
+            <div style={{ background: "#ebfaf2", border: "1px solid #bde9d2", color: "#176b46", padding: "9px 12px", borderRadius: 8, fontSize: 12, marginTop: 14 }}>
+              {info}
+            </div>
+          )}
+          {err && <div className="error" style={{ marginTop: 12 }}>{err}</div>}
+
+          <div className="login-build-note">
+            {mode === "login"
+              ? "Use your registered account or bootstrap administrator"
+              : "Email Verification"} · Build {BUILD_VERSION}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -1450,6 +1540,26 @@ function AppInner({
     [pid, setPid] = useState("");
   const [projectSearch, setProjectSearch] = useState("");
   const [projectStatusFilter, setProjectStatusFilter] = useState<"ALL" | "ACTIVE" | "REVIEW" | "COMPLETED">("ALL");
+  const [projectPage, setProjectPage] = useState(1);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarAnimating, setSidebarAnimating] = useState(false);
+  const sidebarAnimTimerRef = useRef<number | null>(null);
+  const toggleSidebar = useCallback(() => {
+    setSidebarAnimating(true);
+    setSidebarCollapsed((c) => !c);
+    if (sidebarAnimTimerRef.current) window.clearTimeout(sidebarAnimTimerRef.current);
+    sidebarAnimTimerRef.current = window.setTimeout(() => setSidebarAnimating(false), 320);
+  }, []);
+  const [migrationsNavOpen, setMigrationsNavOpen] = useState(true);
+  const [showEnvCredentials, setShowEnvCredentials] = useState(false);
+  const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
+  const [themeMode, setThemeMode] = useState<"light" | "dark">(() =>
+    localStorage.getItem("mf_theme") === "dark" ? "dark" : "light"
+  );
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", themeMode);
+    localStorage.setItem("mf_theme", themeMode);
+  }, [themeMode]);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [activeMenuProjectId, setActiveMenuProjectId] = useState<string | null>(null);
@@ -1486,51 +1596,10 @@ function AppInner({
   const [bqShowRawJson, setBqShowRawJson] = useState<boolean>(false);
   const [preflightGate, setPreflightGate] = useState<PreflightGate>({ allPass: false, running: false, stale: false, draftSourceId: null });
   const [preflightRunSignal, setPreflightRunSignal] = useState(0);
-  const [autopilot, setAutopilot] = useState<{ runId: string; initial: AutopilotRun | null; hidden?: boolean } | null>(null);
-  const lastAutopilotSyncRef = useRef<string>("");
-  const handleAutopilotRunUpdate = useCallback((run: AutopilotRun) => {
-    const stages = run?.stages || [];
-    const focusStage =
-      stages.find((s) => s.status === "RUNNING" || s.status === "HEALING") ||
-      stages.find((s) => s.status === "NEEDS_HUMAN" || s.status === "FAILED") ||
-      stages.find((s) => s.key === run?.current_stage) ||
-      (run?.status === "COMPLETED" ? stages[stages.length - 1] : undefined);
-    const stageKey = focusStage?.key || run?.current_stage || "";
-    const stageMap: Record<string, string> = {
-      DISCOVER: "Discovery",
-      PLAN_MEDALLION: "Medallion Design",
-      APPROVE_DEV: "Reviews",
-      PROVISION_DEV: "Environment Setup",
-      DEPLOY_DEV: "Deployment",
-      VALIDATE_PARITY: "Deployment",
-    };
-    const targetPage = stageMap[stageKey];
-    const syncToken = `${run.run_id}:${stageKey}:${focusStage?.status || run.status}`;
-    if (syncToken !== lastAutopilotSyncRef.current) {
-      lastAutopilotSyncRef.current = syncToken;
-      if (targetPage) setPage(targetPage);
-      refresh().catch(() => undefined);
-    }
-  }, []);
-  useEffect(() => {
-    // Reattach to the project's latest Autopilot run (e.g. after a browser refresh).
-    if (!pid) {
-      setAutopilot(null);
-      return;
-    }
-    let cancelled = false;
-    setAutopilot(null); // never show another project's run
-    api<{ run: AutopilotRun | null }>(`/projects/${pid}/autopilot/latest`)
-      .then((res) => {
-        if (cancelled || !res?.run) return;
-        const latest = res.run;
-        setAutopilot((prev) => (prev?.runId === latest.run_id ? prev : { runId: latest.run_id, initial: latest, hidden: true }));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [pid]);
+  // Interactive Migration Co-Pilot: one agent for Stages 1 → 9 (replaces the Stage 3 batch Autopilot).
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentStartSignal, setAgentStartSignal] = useState(0);
+  const [agentStage, setAgentStage] = useState<{ stage: number; label: string; working: boolean } | null>(null);
   const [testedSource, setTestedSource] = useState<Source | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [testTimestamp, setTestTimestamp] = useState<string>("");
@@ -1603,7 +1672,7 @@ function AppInner({
   }, []);
 
   useEffect(() => {
-    if (page === "Environment Setup") {
+    if (page === "Environment Setup" && !agentOpen) { // the Co-Pilot asks the same question itself
       setShowDatabricksPrereqModal(true);
       if (setShowDatabricksPrereqModalState) setShowDatabricksPrereqModalState(true);
       setEnvPrereqShowGuide(false);
@@ -1611,7 +1680,7 @@ function AppInner({
       setShowDatabricksPrereqModal(false);
       if (setShowDatabricksPrereqModalState) setShowDatabricksPrereqModalState(false);
     }
-  }, [page, setShowDatabricksPrereqModalState]);
+  }, [page, agentOpen, setShowDatabricksPrereqModalState]);
 
   const handleFocusConfigForm = () => {
     const formElement = document.getElementById("databricks-config-form");
@@ -2207,6 +2276,14 @@ function AppInner({
       setPid(scopedProjects[0] ? scopedProjects[0].id : "");
     }
     return scopedProjects;
+  }
+  /** The Co-Pilot moved on: show its project and page behind the panel. */
+  async function handleAgentSync({ projectId, page: nextPage }: AgentSync) {
+    if (projectId && projectId !== activeProjectId.current) {
+      await loadProjects().catch(() => undefined); // a project the agent just created isn't in the list yet
+      setPid(projectId);
+    }
+    setPage(nextPage);
   }
   async function handleDeleteProject(p: Project) {
     if (
@@ -3042,7 +3119,7 @@ function AppInner({
     };
   }
 
-  async function handleCreateSource(e?: React.FormEvent, opts: { runAutopilot?: boolean } = {}) {
+  async function handleCreateSource(e?: React.FormEvent) {
     if (e) e.preventDefault();
     if (!pid) return;
     const basePayload = buildSourcePayload();
@@ -3063,23 +3140,12 @@ function AppInner({
         });
         setMsg(`Source profile "${profile_name}" updated successfully.`);
       } else {
-        const created: any = await api(`/projects/${pid}/sources`, {
+        await api(`/projects/${pid}/sources`, {
           method: "POST",
           body: JSON.stringify(payload),
         });
         setMsg(`Source profile "${profile_name}" added successfully.`);
         tour.notify("source-created");
-        if (opts.runAutopilot && created?.id) {
-          // 1-click Autopilot: Discover → Medallion AI → Auto-Approve DEV → Provision → Deploy → Row-Count Validation.
-          const started: any = await api(`/projects/${pid}/autopilot/start`, {
-            method: "POST",
-            body: JSON.stringify({ source_id: created.id, environment: "DEV", auto_approve_dev: true }),
-          });
-          lastAutopilotSyncRef.current = "";
-          setPage("Discovery");
-          setAutopilot({ runId: started.run_id, initial: started.run || null });
-          setMsg(`Source "${profile_name}" saved — Full Autopilot (DEV) started.`);
-        }
       }
       setEditingSource(null);
       setNewSourceModalOpen(false);
@@ -4948,44 +5014,241 @@ function AppInner({
   if (!ready && showLogin) return <Login onBack={() => setShowLogin(false)} done={() => { setReady(true); setPage("Projects"); }} />;
 
   return (
-    <div className="shell full-width">
+    <div className={`shell with-sidebar ${sidebarCollapsed ? "collapsed" : ""} ${sidebarAnimating ? "sidebar-animating" : ""} ${agentOpen ? "agent-docked" : ""}`}>
+      <aside className="app-sidebar">
+        <div className="brand" style={{ cursor: "pointer" }} onClick={() => setPage("Projects")}>
+          <div className="brandmark">VT</div>
+          <div className="brandcopy">
+            <b>Migration Factory</b>
+            <span className="sidebar-enterprise-tag">Enterprise</span>
+          </div>
+        </div>
+
+        <div className="navscroll">
+          <div className="nav-group">
+            <div className="nav-label">PHASE 1 · CONNECT &amp; DISCOVER</div>
+            <button
+              type="button"
+              className={page === "Projects" ? "active" : ""}
+              onClick={() => setPage("Projects")}
+              title="Stage 1: Projects"
+            >
+              <Boxes size={15} />
+              <span>1. Projects</span>
+            </button>
+            <button
+              type="button"
+              className={page === "Environment Setup" ? "active" : ""}
+              onClick={() => setPage("Environment Setup")}
+              title="Stage 2: Environment Setup"
+            >
+              <ServerCog size={15} />
+              <span>2. Environment Setup</span>
+            </button>
+            <button
+              type="button"
+              className={page === "Sources" ? "active" : ""}
+              onClick={() => setPage("Sources")}
+              title="Stage 3: Sources"
+            >
+              <Database size={15} />
+              <span>3. Sources</span>
+            </button>
+            <button
+              type="button"
+              className={page === "Discovery" ? "active" : ""}
+              onClick={() => setPage("Discovery")}
+              title="Stage 4: Discovery"
+            >
+              <PlugZap size={15} />
+              <span>4. Discovery</span>
+            </button>
+          </div>
+
+          <div className="nav-group">
+            <div className="nav-label">PHASE 2 · CLASSIFY &amp; STUDIO</div>
+            <button
+              type="button"
+              className={page === "Inventory" ? "active" : ""}
+              onClick={() => setPage("Inventory")}
+              title="Stage 5: Inventory"
+            >
+              <FileCode2 size={15} />
+              <span>5. Inventory</span>
+            </button>
+            <button
+              type="button"
+              className={page === "Layer Classification" ? "active" : ""}
+              onClick={() => setPage("Layer Classification")}
+              title="Stage 6: Layer Classification"
+            >
+              <Layers size={15} />
+              <span>6. Layer Classification</span>
+            </button>
+            <button
+              type="button"
+              className={page === "Migration Workflow" || page === "Medallion Design" ? "active" : ""}
+              onClick={() => setPage("Migration Workflow")}
+              title="Stage 7: Migration Studio"
+            >
+              <Layers3 size={15} />
+              <span>7. Migration Studio</span>
+            </button>
+          </div>
+
+          <div className="nav-group">
+            <div className="nav-label">PHASE 3 · DEPLOY &amp; LIFECYCLE</div>
+            <button
+              type="button"
+              className={page === "Deployments" || page === "Deployment" ? "active" : ""}
+              onClick={() => setPage("Deployments")}
+              title="Stage 8: Deployment (DEV)"
+            >
+              <Play size={15} />
+              <span>8. Deployment (DEV)</span>
+            </button>
+            <button
+              type="button"
+              className={page === "Lifecycle" ? "active" : ""}
+              onClick={() => setPage("Lifecycle")}
+              title="Stage 9: Lifecycle & Waves"
+            >
+              <Route size={15} />
+              <span>9. Lifecycle &amp; Waves</span>
+            </button>
+          </div>
+
+          <div className="nav-group">
+            <div className="nav-label">GOVERNANCE</div>
+            <button
+              type="button"
+              className={page === "Reviews" ? "active" : ""}
+              onClick={() => setPage("Reviews")}
+              title="Reviews"
+            >
+              <ClipboardCheck size={15} />
+              <span>Reviews</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="aside-footer">
+          <div className="sidebar-edition-card">
+            <div className="sidebar-edition-top">
+              <Sparkles size={14} color="#facc15" />
+              <span>Enterprise Edition</span>
+            </div>
+            <div className="sidebar-edition-bottom">
+              <small>v{BUILD_VERSION.split(" ")[0]}</small>
+            </div>
+          </div>
+        </div>
+      </aside>
+
       <main className="main-full">
         {/* Step 1: 52px Slim Global Enterprise Bar (TIER 1) */}
         <header className="phase-header-stepper">
-          {/* Left: Brand logo (VTAB SQUARE) + Interactive Project Selector Pill */}
+          {/* Left: Sidebar Toggle + Interactive Project Selector Pill */}
           <div className="phase-header-left">
-            <div className="vtab-brand" onClick={() => setPage("Projects")} title="View Projects (Stage 1)">
-              <div className="vtab-square-logo">VT</div>
-              <div className="vtab-brand-copy">
-                <b>Migration Factory</b>
-                <small>DATABRICKS CONTROL PLANE</small>
-              </div>
-            </div>
+            <button
+              type="button"
+              className="sidebar-toggle-btn"
+              onClick={toggleSidebar}
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-label="Toggle sidebar"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            </button>
 
-            <div className="header-project-selector" title="Switch Active Project">
-              <span className="project-selector-label">Project:</span>
-              <select
-                value={pid}
-                onChange={(e) => setPid(e.target.value)}
-                className="header-project-select"
+            <div style={{ position: "relative" }}>
+              <button
+                type="button"
+                className="project-dropdown-trigger"
+                onClick={() => setProjectDropdownOpen((o) => !o)}
                 title="Switch Active Project"
               >
-                <option value="">Select Project</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={11} className="project-select-chevron" />
+                <span className="project-dropdown-dot" />
+                <span className="project-selector-label">Project:</span>
+                <span className="project-dropdown-name">
+                  {projects.find((p) => p.id === pid)?.name || "Select Project"}
+                </span>
+                <ChevronDown
+                  size={13}
+                  style={{
+                    color: "#94a3b8",
+                    transform: projectDropdownOpen ? "rotate(180deg)" : "rotate(0deg)",
+                    transition: "transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)",
+                  }}
+                />
+              </button>
+
+              {projectDropdownOpen && (
+                <>
+                  <div
+                    style={{ position: "fixed", inset: 0, zIndex: 998 }}
+                    onClick={() => setProjectDropdownOpen(false)}
+                  />
+                  <div className="project-dropdown-popover" role="listbox" aria-label="Select Project">
+                    <div className="project-dropdown-head">
+                      <span>Switch Workspace Project</span>
+                      <span className="project-dropdown-count">{projects.length}</span>
+                    </div>
+                    <div className="project-dropdown-list">
+                      {projects.length === 0 ? (
+                        <div className="project-dropdown-empty">No projects available</div>
+                      ) : (
+                        projects.map((p) => {
+                          const active = p.id === pid;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className={`project-dropdown-item ${active ? "active" : ""}`}
+                              onClick={() => {
+                                setPid(p.id);
+                                setProjectDropdownOpen(false);
+                              }}
+                            >
+                              <div className="project-dropdown-item-left">
+                                <span className={`project-dropdown-item-dot ${active ? "active" : ""}`} />
+                                <div style={{ minWidth: 0, textAlign: "left" }}>
+                                  <div className="project-dropdown-item-title">{p.name}</div>
+                                  <div className="project-dropdown-item-id">{p.id.slice(0, 12)}...</div>
+                                </div>
+                              </div>
+                              {active && <Check size={14} color="#60a5fa" />}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
           {/* Center: Clean spacious spacer - Phase Stepper moved to Workspace */}
           <div className="header-spacer" />
 
-          {/* Right: Environment Status + Multi-State Live Sync Pill + Unified Profile Dropdown */}
+          {/* Right: Day/Night Theme Toggle + Environment Status + Live Sync Pill + Profile */}
           <div className="phase-header-right">
+            <button
+              type="button"
+              className={`theme-switch-pill ${themeMode === "dark" ? "is-dark" : "is-light"}`}
+              onClick={() => setThemeMode((t) => (t === "light" ? "dark" : "light"))}
+              title={themeMode === "dark" ? "Switch to Day (Light) Mode" : "Switch to Night (Dark) Mode"}
+              aria-label="Toggle Day and Night theme"
+            >
+              <span className="theme-switch-icon sun">
+                <Sun size={13} />
+              </span>
+              <span className="theme-switch-knob" />
+              <span className="theme-switch-icon moon">
+                <Moon size={13} />
+              </span>
+            </button>
+
             {/* Dynamic Environment Health Status Badge */}
             <div
               className={`top-env-badge ${
@@ -5203,6 +5466,11 @@ function AppInner({
             </div>
           </div>
         </header>
+        {agentStage?.working && (
+          <div className="acp-banner" role="status" data-testid="agent-banner">
+            <Bot size={16} /> AI Agent is working on Stage {agentStage.stage}: {agentStage.label}...
+          </div>
+        )}
 
         <section className="content">
           <ErrorBoundary>
@@ -6640,336 +6908,405 @@ function AppInner({
               </Panel>
             </>
           )}
-          {page === "Projects" && (
+          {page === "Projects" && (() => {
+            const pageSize = 5;
+            const totalFiltered = filteredProjects.length;
+            const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+            const safePage = Math.min(projectPage, totalPages);
+            const startIdx = (safePage - 1) * pageSize;
+            const pagedProjects = filteredProjects.slice(startIdx, startIdx + pageSize);
+            const blockedCount = projects.filter((p) => {
+              const s = (p.status || "").toUpperCase();
+              return s === "BLOCKED" || s === "FAILED";
+            }).length;
+
+            const recentEvents: { title: string; desc: string; time: string; bg: string; color: string; icon: React.ReactNode }[] = [];
+            if (medDeployment?.status) {
+              recentEvents.push({
+                title: medDeployment.status === "PASSED" ? "Deployment completed" : `Deployment ${medDeployment.status.toLowerCase()}`,
+                desc: `${projects.find((x) => x.id === pid)?.name || "Active project"} (${medDeployment.environment || "DEV"})`,
+                time: medDeployment.created_at ? formatDateOnly(medDeployment.created_at) : "Recently",
+                bg: medDeployment.status === "PASSED" ? "#d1fae5" : "#fee2e2",
+                color: medDeployment.status === "PASSED" ? "#059669" : "#dc2626",
+                icon: medDeployment.status === "PASSED" ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />,
+              });
+            }
+            if (reviews.length > 0) {
+              const rv = reviews[0];
+              recentEvents.push({
+                title: `Code review ${String(rv.decision || "submitted").toLowerCase()}`,
+                desc: rv.object_name || rv.target_fqn || "Medallion SQL artifact",
+                time: rv.created_at ? formatDateOnly(rv.created_at) : "Recently",
+                bg: "#e0e7ff",
+                color: "#4f46e5",
+                icon: <ClipboardCheck size={14} />,
+              });
+            }
+            if (sources.length > 0) {
+              const s0 = sources[0];
+              recentEvents.push({
+                title: "Source connection configured",
+                desc: `${s0.profile_name || s0.engine} · ${s0.database_name || "Connected"}`,
+                time: (s0 as any).created_at ? formatDateOnly((s0 as any).created_at) : "Recently",
+                bg: "#dbeafe",
+                color: "#2563eb",
+                icon: <Database size={14} />,
+              });
+            }
+            projects.slice(0, 3).forEach((proj) => {
+              if (recentEvents.length < 5) {
+                recentEvents.push({
+                  title: "Project registered",
+                  desc: `${proj.name} — Databricks Unity Catalog`,
+                  time: proj.created_at ? formatDateOnly(proj.created_at) : "Recently",
+                  bg: "#f1f5f9",
+                  color: "#475569",
+                  icon: <FolderGit2 size={14} />,
+                });
+              }
+            });
+
+            return (
             <div className="projects-view-container">
-              {/* Header */}
-              <div className="projects-header">
-                <div className="projects-header-title">
-                  <h2>Projects</h2>
-                  <p>Enterprise database migration pipelines across source systems and Databricks Unity Catalog.</p>
+              {/* Breadcrumb + Header */}
+              <div>
+                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, fontWeight: 500 }}>
+                  Projects <span style={{ margin: "0 6px", color: "#94a3b8" }}>&gt;</span> <span style={{ color: "#334155", fontWeight: 600 }}>Migration Overview</span>
                 </div>
-                <button
-                  className="btn-primary-blue"
-                  data-tour="new-project-btn"
-                  onClick={() => {
-                    setNewProjectName("");
-                    setNewProjectModalOpen(true);
-                  }}
-                >
-                  <Plus size={16} />
-                  New Project
-                </button>
+                <div className="projects-header">
+                  <div className="projects-header-title">
+                    <h2>Migration Overview</h2>
+                    <p>Plan, execute, review and deploy your data migration to Databricks in a unified workflow.</p>
+                  </div>
+                  <div className="projects-header-actions">
+                    <button
+                      type="button"
+                      className="btn-start-agent"
+                      data-testid="agent-copilot-start"
+                      onClick={() => {
+                        setAgentOpen(true);
+                        setAgentStartSignal((n) => n + 1);
+                      }}
+                      title="Let the AI agent guide you from project setup to a verified DEV migration"
+                    >
+                      <Bot size={17} />
+                      Start AI Agent
+                    </button>
+                    <button
+                      className="btn-primary-blue"
+                      data-tour="new-project-btn"
+                      onClick={() => {
+                        setNewProjectName("");
+                        setNewProjectModalOpen(true);
+                      }}
+                    >
+                      <Plus size={16} />
+                      New Project
+                    </button>
+                  </div>
+                </div>
               </div>
 
-
-
-              {/* 4 KPI Summary Cards */}
+              {/* 4 Pastel KPI Summary Cards */}
               <div className="projects-kpi-grid">
-                <div className="projects-kpi-card">
-                  <div className="projects-kpi-top">
-                    <div className="projects-kpi-icon icon-total">
-                      <FolderGit2 size={20} />
-                    </div>
+                <div className="projects-kpi-card kpi-pastel-blue">
+                  <div className="projects-kpi-icon icon-total">
+                    <FolderGit2 size={19} />
                   </div>
-                  <div className="projects-kpi-value">{projectMetrics.total}</div>
-                  <div className="projects-kpi-label">Total Projects</div>
-                  <div className="projects-kpi-sub">All registered enterprise pipelines</div>
+                  <div>
+                    <div className="projects-kpi-label">Active Projects</div>
+                    <div className="projects-kpi-value">{projectMetrics.total}</div>
+                    <div className="projects-kpi-sub">{projectMetrics.active} in-flight pipelines</div>
+                  </div>
                 </div>
 
-                <div className="projects-kpi-card">
-                  <div className="projects-kpi-top">
-                    <div className="projects-kpi-icon icon-active">
-                      <Activity size={20} />
-                    </div>
+                <div className="projects-kpi-card kpi-pastel-green">
+                  <div className="projects-kpi-icon icon-active">
+                    <CheckCircle2 size={19} />
                   </div>
-                  <div className="projects-kpi-value">{projectMetrics.active}</div>
-                  <div className="projects-kpi-label">Active Migrations</div>
-                  <div className="projects-kpi-sub">In-flight pipelines running</div>
+                  <div>
+                    <div className="projects-kpi-label">Completed</div>
+                    <div className="projects-kpi-value">{projectMetrics.completed}</div>
+                    <div className="projects-kpi-sub">Production live &amp; validated</div>
+                  </div>
                 </div>
 
-                <div className="projects-kpi-card">
-                  <div className="projects-kpi-top">
-                    <div className="projects-kpi-icon icon-review">
-                      <ClipboardCheck size={20} />
-                    </div>
+                <div className="projects-kpi-card kpi-pastel-amber">
+                  <div className="projects-kpi-icon icon-review">
+                    <Clock3 size={19} />
                   </div>
-                  <div className="projects-kpi-value">{projectMetrics.review}</div>
-                  <div className="projects-kpi-label">Awaiting Review</div>
-                  <div className="projects-kpi-sub">Architect & gate approvals required</div>
+                  <div>
+                    <div className="projects-kpi-label">Pending Reviews</div>
+                    <div className="projects-kpi-value">{projectMetrics.review}</div>
+                    <div className="projects-kpi-sub">Architect &amp; gate approvals</div>
+                  </div>
                 </div>
 
-                <div className="projects-kpi-card">
-                  <div className="projects-kpi-top">
-                    <div className="projects-kpi-icon icon-completed">
-                      <CheckCircle2 size={20} />
-                    </div>
+                <div className="projects-kpi-card kpi-pastel-red">
+                  <div className="projects-kpi-icon icon-blocked">
+                    <AlertTriangle size={19} />
                   </div>
-                  <div className="projects-kpi-value">{projectMetrics.completed}</div>
-                  <div className="projects-kpi-label">Completed</div>
-                  <div className="projects-kpi-sub">Production live &amp; sync active</div>
+                  <div>
+                    <div className="projects-kpi-label">Blocked / Issues</div>
+                    <div className="projects-kpi-value">{blockedCount || issues.filter((is: any) => (is.status || "").toUpperCase() === "OPEN").length}</div>
+                    <div className="projects-kpi-sub">Attention required</div>
+                  </div>
                 </div>
               </div>
 
-              {/* Toolbar */}
-              <div className="projects-toolbar">
-                <div className="projects-toolbar-left">
-                  <div className="projects-search-bar">
-                    <Search size={16} color="#94a3b8" />
-                    <input
-                      type="text"
-                      placeholder="Search projects by name, ID, or target..."
-                      value={projectSearch}
-                      onChange={(e) => setProjectSearch(e.target.value)}
-                    />
-                    {projectSearch && (
-                      <button
-                        onClick={() => setProjectSearch("")}
-                        style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+              {/* 2-Column Main Split: Migration Projects + Recent Activity */}
+              <div className="projects-main-split">
+                {/* Left: Migration Projects Table Card */}
+                <div className="projects-table-card">
+                  <div className="projects-card-header">
+                    <div>
+                      <h3>Migration Projects</h3>
+                      <p>All data migration projects and their current progress.</p>
+                    </div>
+                    <div className="projects-card-controls">
+                      <select
+                        className="projects-select-filter"
+                        value={projectStatusFilter}
+                        onChange={(e) => {
+                          setProjectStatusFilter(e.target.value as any);
+                          setProjectPage(1);
+                        }}
                       >
-                        <X size={14} color="#94a3b8" />
-                      </button>
-                    )}
+                        <option value="ALL">All Projects ({projectMetrics.total})</option>
+                        <option value="ACTIVE">Active ({projectMetrics.active})</option>
+                        <option value="REVIEW">Review ({projectMetrics.review})</option>
+                        <option value="COMPLETED">Completed ({projectMetrics.completed})</option>
+                      </select>
+
+                      <div className="projects-search-bar" style={{ minWidth: 200 }}>
+                        <Search size={15} color="#94a3b8" />
+                        <input
+                          type="text"
+                          placeholder="Search projects..."
+                          value={projectSearch}
+                          onChange={(e) => {
+                            setProjectSearch(e.target.value);
+                            setProjectPage(1);
+                          }}
+                        />
+                        {projectSearch && (
+                          <button
+                            onClick={() => {
+                              setProjectSearch("");
+                              setProjectPage(1);
+                            }}
+                            style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+                          >
+                            <X size={14} color="#94a3b8" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="projects-filter-pills">
-                    <button
-                      className={`filter-pill ${projectStatusFilter === "ALL" ? "active" : ""}`}
-                      onClick={() => setProjectStatusFilter("ALL")}
-                    >
-                      All <span className="filter-pill-badge">{projectMetrics.total}</span>
-                    </button>
-                    <button
-                      className={`filter-pill ${projectStatusFilter === "ACTIVE" ? "active" : ""}`}
-                      onClick={() => setProjectStatusFilter("ACTIVE")}
-                    >
-                      Active <span className="filter-pill-badge">{projectMetrics.active}</span>
-                    </button>
-                    <button
-                      className={`filter-pill ${projectStatusFilter === "REVIEW" ? "active" : ""}`}
-                      onClick={() => setProjectStatusFilter("REVIEW")}
-                    >
-                      Review <span className="filter-pill-badge">{projectMetrics.review}</span>
-                    </button>
-                    <button
-                      className={`filter-pill ${projectStatusFilter === "COMPLETED" ? "active" : ""}`}
-                      onClick={() => setProjectStatusFilter("COMPLETED")}
-                    >
-                      Completed <span className="filter-pill-badge">{projectMetrics.completed}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+                  {pagedProjects.length > 0 ? (
+                    <>
+                      <div className="projects-table-wrapper">
+                        <table className="projects-table">
+                          <thead>
+                            <tr>
+                              <th>Project Name</th>
+                              <th>Source → Target</th>
+                              <th>Current Stage</th>
+                              <th>Progress</th>
+                              <th>Owner</th>
+                              <th>Updated On</th>
+                              <th>Status</th>
+                              <th style={{ textAlign: "right" }}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {pagedProjects.map((p, index) => {
+                              const isSelected = p.id === pid;
+                              const isNearBottom = pagedProjects.length >= 3 && index >= pagedProjects.length - 2;
+                              const projectSourceEngines = (p.id === pid && sources.length > 0)
+                                ? Array.from(new Set(sources.map((s) => s.engine || "SQLSERVER")))
+                                : (p.source_engines && p.source_engines.length > 0)
+                                ? p.source_engines
+                                : [];
+                              const st = (p.status || "").toUpperCase();
+                              const isCompleted = st === "COMPLETED" || st === "CLOSED" || st === "PASSED";
+                              const isReview = st.includes("REVIEW") || st === "PENDING";
+                              const isBlocked = st === "BLOCKED" || st === "FAILED";
+                              const isActive = !isCompleted && !isBlocked && !isReview;
 
-              {/* Project List Table */}
-              <div className="projects-table-card">
-                {filteredProjects.length > 0 ? (
-                  <div className="projects-table-wrapper">
-                    <table className="projects-table">
-                      <thead>
-                        <tr>
-                          <th>Project Name & ID</th>
-                          <th>Source → Target</th>
-                          <th>Migration Progress</th>
-                          <th>Health / Status</th>
-                          <th>Current Stage</th>
-                          <th>Last Updated</th>
-                          <th>Owner</th>
-                          <th style={{ textAlign: "right" }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredProjects.map((p, index) => {
-                          const isSelected = p.id === pid;
-                          const isNearBottom = filteredProjects.length >= 4 && index >= filteredProjects.length - 2;
-                          const projectSourceEngines = (p.id === pid && sources.length > 0)
-                            ? Array.from(new Set(sources.map((s) => s.engine || "SQLSERVER")))
-                            : (p.source_engines && p.source_engines.length > 0)
-                            ? p.source_engines
-                            : [];
-                          const st = (p.status || "").toUpperCase();
-                          const isCompleted = st === "COMPLETED" || st === "CLOSED" || st === "PASSED";
-                          const isReview = st.includes("REVIEW") || st === "PENDING";
-                          const isBlocked = st === "BLOCKED" || st === "FAILED";
-                          const isActive = !isCompleted && !isBlocked && !isReview;
+                              const progressPct = p.id === pid ? workflowProgress : isCompleted ? 100 : 0;
+                              const progressClass = isCompleted ? "completed" : isReview ? "review" : isActive ? "active" : "default";
 
-                          const progressPct = p.id === pid ? workflowProgress : 0;
-                          const progressClass = isCompleted ? "completed" : isReview ? "review" : isActive ? "active" : "default";
+                              const statusLabel = isCompleted ? "Completed" : isReview ? "In Review" : isBlocked ? "Blocked" : "In Progress";
+                              const statusClass = isCompleted ? "completed" : isReview ? "review" : isBlocked ? "blocked" : "active";
 
-                          const statusLabel = isCompleted ? "Completed" : isReview ? "Awaiting Review" : isBlocked ? "Blocked" : "Active";
-                          const statusClass = isCompleted ? "completed" : isReview ? "review" : isBlocked ? "blocked" : "active";
+                              const stageLabel = isCompleted ? "Production Live" : isReview ? "Code Review" : isActive ? "Migration Workflow" : "Discovery";
 
-                          const stageLabel = isCompleted ? "Production Live" : isReview ? "Gate Reviews" : isActive ? "Migration Workflow" : "Discovery";
+                              const formattedDate = p.created_at
+                                ? formatDateOnly(p.created_at)
+                                : "Recently";
 
-                          const formattedDate = p.created_at
-                            ? formatDateOnly(p.created_at)
-                            : "Recently";
+                              const isDemoProject = isDemoAccount && (p.name.toLowerCase().includes("demo") || index === 0);
 
-                          const isDemoProject = isDemoAccount && (p.name.toLowerCase().includes("demo") || index === 0);
-
-                          return (
-                            <tr
-                              key={p.id}
-                              className={`project-row ${isSelected ? "selected-row" : ""} ${isDemoProject ? "demo-tour-highlight-row" : ""}`}
-                              data-tour={isDemoProject ? "project-row-demo" : undefined}
-                              onClick={() => {
-                                setPid(p.id);
-                                tour.notify("project-selected", p);
-                              }}
-                              style={{
-                                position: "relative",
-                                zIndex: activeMenuProjectId === p.id ? 100 : 1,
-                              }}
-                            >
-                              <td>
-                                <div className="project-name-cell">
-                                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                                    <span
-                                      className={`project-selection-indicator ${isSelected ? "selected" : ""}`}
-                                      title={isSelected ? "Selected active project" : "Click to select this project"}
-                                    >
-                                      {isSelected ? (
-                                        <CheckCircle2 size={18} className="selection-checked-icon" />
-                                      ) : (
-                                        <span className="selection-empty-circle" />
-                                      )}
-                                    </span>
-                                    <span className="project-title">{p.name}</span>
-                                    {isSelected && (
-                                      <span className="project-selected-badge" title="Currently selected active project for migration pipeline">
-                                        <Check size={11} strokeWidth={3} /> Selected
-                                      </span>
-                                    )}
-                                    {isDemoProject && (
-                                      <span className="demo-tour-guide-badge" title="Pre-configured migration project for guided exploration">
-                                        <Sparkles size={11} /> Guided Tour
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div style={{ display: "flex", alignItems: "center", gap: 6, paddingLeft: 28 }}>
-                                    <span
-                                      className="project-id-mono"
-                                      title="Click to copy ID"
-                                      onClick={(e) => copyToClipboard(e, p.id)}
-                                    >
-                                      {copiedId === p.id ? (
-                                        <>
-                                          <Check size={11} color="#059669" /> Copied
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy size={11} /> {p.id.slice(0, 8)}...
-                                        </>
-                                      )}
-                                    </span>
-                                  </div>
-                                </div>
-                              </td>
-                              <td>
-                                {projectSourceEngines.length > 0 ? (
-                                  <div className="source-target-chip configured">
-                                    <span className="source-engine-tag">
-                                      {projectSourceEngines.map((eng, idx) => {
-                                        const engKey = eng as keyof typeof SOURCE_ENGINES;
-                                        const info = SOURCE_ENGINES[engKey] || { label: eng, color: "#2563eb" };
-                                        return (
-                                          <span
-                                            key={eng}
-                                            className="engine-badge"
-                                            style={{
-                                              borderColor: `${info.color}40`,
-                                              backgroundColor: `${info.color}15`,
-                                              color: info.color,
-                                              marginRight: idx < projectSourceEngines.length - 1 ? "4px" : "0"
-                                            }}
-                                          >
-                                            {info.label}
-                                          </span>
-                                        );
-                                      })}
-                                    </span>
-                                    <span className="arrow">→</span>
-                                    <span className="target-badge">Databricks UC</span>
-                                  </div>
-                                ) : (
-                                  <div
-                                    className="source-target-chip unconfigured"
-                                    title="No data source configured yet. Add a database source in Stage 3: Sources."
-                                  >
-                                    <span className="pending-source-tag">Pending Source</span>
-                                    <span className="arrow">→</span>
-                                    <span className="target-badge">Databricks UC</span>
-                                  </div>
-                                )}
-                              </td>
-                              <td>
-                                <div className="progress-cell-wrap">
-                                  <div className="progress-track">
-                                    <div
-                                      className={`progress-fill ${progressClass}`}
-                                      style={{ width: `${progressPct}%` }}
-                                    />
-                                  </div>
-                                  <span className="progress-text">{p.id === pid ? `${progressPct}% Complete` : "Open to inspect"}</span>
-                                </div>
-                              </td>
-                              <td>
-                                <span className={`status-pill ${statusClass}`}>
-                                  <span className="status-dot" />
-                                  {statusLabel}
-                                </span>
-                              </td>
-                              <td>
-                                <span className="stage-badge">{stageLabel}</span>
-                              </td>
-                              <td>
-                                <span style={{ color: "#64748b", fontSize: "11px" }}>{formattedDate}</span>
-                              </td>
-                              <td>
-                                <div className="owner-chip">
-                                  <div className="owner-avatar">
-                                    {(p.owner || p.created_by || "Admin").slice(0, 2).toUpperCase()}
-                                  </div>
-                                  <span title={p.owner || p.created_by || "Admin"}>
-                                    {p.owner || p.created_by || "Admin"}
-                                  </span>
-                                </div>
-                              </td>
-                              <td style={{ position: "relative", zIndex: activeMenuProjectId === p.id ? 1000 : 2 }}>
-                                <div
-                                  className="actions-cell"
+                              return (
+                                <tr
+                                  key={p.id}
+                                  className={`project-row ${isSelected ? "selected-row" : ""} ${isDemoProject ? "demo-tour-highlight-row" : ""}`}
+                                  data-tour={isDemoProject ? "project-row-demo" : undefined}
+                                  onClick={() => {
+                                    setPid(p.id);
+                                    tour.notify("project-selected", p);
+                                  }}
                                   style={{
-                                    justifyContent: "flex-end",
                                     position: "relative",
-                                    zIndex: activeMenuProjectId === p.id ? 1000 : 2,
+                                    zIndex: activeMenuProjectId === p.id ? 100 : 1,
                                   }}
                                 >
-                                  <div style={{ position: "relative" }}>
-                                    <button
-                                      className="menu-trigger-btn"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setActiveMenuProjectId(activeMenuProjectId === p.id ? null : p.id);
-                                      }}
-                                      title="Project options"
-                                    >
-                                      <MoreVertical size={14} />
-                                    </button>
-                                    {activeMenuProjectId === p.id && (
-                                      <div
-                                        className={`actions-dropdown ${isNearBottom ? "open-up" : ""}`}
-                                        onClick={(e) => e.stopPropagation()}
-                                      >
-                                        <button
-                                          onClick={() => {
-                                            setPid(p.id);
-                                            setActiveMenuProjectId(null);
-                                          }}
+                                  <td>
+                                    <div className="project-name-cell">
+                                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                        <span
+                                          className={`project-selection-indicator ${isSelected ? "selected" : ""}`}
+                                          title={isSelected ? "Selected active project" : "Click to select this project"}
                                         >
-                                          <CheckCircle2 size={13} /> Set as Active
-                                        </button>
+                                          {isSelected ? (
+                                            <CheckCircle2 size={16} className="selection-checked-icon" />
+                                          ) : (
+                                            <span className="selection-empty-circle" />
+                                          )}
+                                        </span>
+                                        <span className="project-title">{p.name}</span>
+                                        {isSelected && (
+                                          <span className="project-selected-badge" title="Currently selected active project">
+                                            <Check size={10} strokeWidth={3} /> Active
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div style={{ display: "flex", alignItems: "center", gap: 6, paddingLeft: 24 }}>
+                                        <span
+                                          className="project-id-mono"
+                                          title="Click to copy ID"
+                                          onClick={(e) => copyToClipboard(e, p.id)}
+                                        >
+                                          {copiedId === p.id ? (
+                                            <>
+                                              <Check size={10} color="#059669" /> Copied
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Copy size={10} /> {p.id.slice(0, 8)}...
+                                            </>
+                                          )}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td>
+                                    {projectSourceEngines.length > 0 ? (
+                                      <div className="source-target-chip configured">
+                                        <span className="source-engine-tag">
+                                          {projectSourceEngines.map((eng, idx) => {
+                                            const engKey = eng as keyof typeof SOURCE_ENGINES;
+                                            const info = SOURCE_ENGINES[engKey] || { label: eng, color: "#2563eb" };
+                                            return (
+                                              <span
+                                                key={eng}
+                                                className="engine-badge"
+                                                style={{
+                                                  borderColor: `${info.color}40`,
+                                                  backgroundColor: `${info.color}15`,
+                                                  color: info.color,
+                                                  marginRight: idx < projectSourceEngines.length - 1 ? "4px" : "0"
+                                                }}
+                                              >
+                                                {info.label}
+                                              </span>
+                                            );
+                                          })}
+                                        </span>
+                                        <span className="arrow">→</span>
+                                        <span className="target-badge">Databricks</span>
+                                      </div>
+                                    ) : (
+                                      <div
+                                        className="source-target-chip unconfigured"
+                                        title="No data source configured yet. Add a database source in Stage 3: Sources."
+                                      >
+                                        <span className="pending-source-tag">Pending</span>
+                                        <span className="arrow">→</span>
+                                        <span className="target-badge">Databricks</span>
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <span className="stage-badge">{stageLabel}</span>
+                                  </td>
+                                  <td>
+                                    <div className="progress-cell-wrap">
+                                      <span className="progress-text" style={{ fontWeight: 700, color: "#0f172a" }}>
+                                        {p.id === pid || isCompleted ? `${progressPct}%` : "—"}
+                                      </span>
+                                      <div className="progress-track">
+                                        <div
+                                          className={`progress-fill ${progressClass}`}
+                                          style={{ width: `${progressPct}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <div className="owner-chip">
+                                      <div className="owner-avatar" title={p.owner || p.created_by || "Admin"}>
+                                        {(p.owner || p.created_by || "Admin").slice(0, 2).toUpperCase()}
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <span style={{ color: "#64748b", fontSize: "11px" }}>{formattedDate}</span>
+                                  </td>
+                                  <td>
+                                    <span className={`status-pill ${statusClass}`}>
+                                      <span className="status-dot" />
+                                      {statusLabel}
+                                    </span>
+                                  </td>
+                                  <td style={{ position: "relative", zIndex: activeMenuProjectId === p.id ? 1000 : 2 }}>
+                                    <div
+                                      className="actions-cell"
+                                      style={{
+                                        justifyContent: "flex-end",
+                                        position: "relative",
+                                        zIndex: activeMenuProjectId === p.id ? 1000 : 2,
+                                      }}
+                                    >
+                                      <div style={{ position: "relative" }}>
                                         <button
-                                          onClick={() => {
-                                            setPid(p.id);
+                                          className="menu-trigger-btn"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setActiveMenuProjectId(activeMenuProjectId === p.id ? null : p.id);
+                                          }}
+                                          title="Project options"
+                                        >
+                                          <MoreVertical size={14} />
+                                        </button>
+                                        {activeMenuProjectId === p.id && (
+                                          <div
+                                            className={`actions-dropdown ${isNearBottom ? "open-up" : ""}`}
+                                            onClick={(e) => e.stopPropagation()}
+                                          >
+                                            <button
+                                              onClick={() => {
+                                                setPid(p.id);
+                                                setActiveMenuProjectId(null);
+                                              }}
+                                            >
+                                              <CheckCircle2 size={13} /> Set as Active
+                                            </button>
+                                            <button
+                                              onClick={() => {
+                                                setPid(p.id);
                                             setPage("Migration Workflow");
                                             setActiveMenuProjectId(null);
                                           }}
@@ -7016,6 +7353,40 @@ function AppInner({
                       </tbody>
                     </table>
                   </div>
+                    <div className="projects-pagination">
+                      <span>
+                        Showing {startIdx + 1} – {Math.min(startIdx + pageSize, totalFiltered)} of {totalFiltered} projects
+                      </span>
+                      <div className="projects-page-btns">
+                        <button
+                          type="button"
+                          className="projects-page-btn"
+                          disabled={safePage <= 1}
+                          onClick={() => setProjectPage((prev) => Math.max(1, prev - 1))}
+                        >
+                          &lt;
+                        </button>
+                        {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pg) => (
+                          <button
+                            key={pg}
+                            type="button"
+                            className={`projects-page-btn ${pg === safePage ? "active" : ""}`}
+                            onClick={() => setProjectPage(pg)}
+                          >
+                            {pg}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="projects-page-btn"
+                          disabled={safePage >= totalPages}
+                          onClick={() => setProjectPage((prev) => Math.min(totalPages, prev + 1))}
+                        >
+                          &gt;
+                        </button>
+                      </div>
+                    </div>
+                  </>
                 ) : (
                   <div className="projects-empty">
                     <div className="projects-empty-icon">
@@ -7046,6 +7417,58 @@ function AppInner({
                   </div>
                 )}
               </div>
+
+              {/* Right: Recent Activity Card */}
+              <div className="recent-activity-card">
+                <div className="projects-card-header">
+                  <div>
+                    <h3>Recent Activity</h3>
+                    <p>Latest updates across your migration projects.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPage("Governance")}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "#2563eb",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      padding: 0,
+                    }}
+                  >
+                    View All
+                  </button>
+                </div>
+                <div className="recent-activity-list">
+                  {recentEvents.length > 0 ? (
+                    recentEvents.map((ev, idx) => (
+                      <div key={`${ev.title}-${idx}`} className="recent-activity-item">
+                        <div className="recent-activity-rail">
+                          <div
+                            className="recent-activity-dot"
+                            style={{ background: ev.bg, color: ev.color }}
+                          >
+                            {ev.icon}
+                          </div>
+                          {idx < recentEvents.length - 1 && <div className="recent-activity-line" />}
+                        </div>
+                        <div className="recent-activity-body">
+                          <div className="recent-activity-title">{ev.title}</div>
+                          <div className="recent-activity-desc">{ev.desc}</div>
+                          <div className="recent-activity-time">{ev.time}</div>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 12, color: "#94a3b8", padding: "12px 0" }}>
+                      No recent activity recorded yet.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
 
               {/* New Project Modal */}
               {newProjectModalOpen && (
@@ -7111,7 +7534,8 @@ function AppInner({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
           {page === "Sources" && (
             <div className="sources-view-container">
               {/* Header */}
@@ -7250,14 +7674,6 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                {s.engine !== "SNOWFLAKE" && s.engine !== "BIGQUERY" && s.engine !== "REST_API" && s.engine !== "AWS_S3" && (
-                                  <div
-                                    data-tour="connector-agent-wrapper"
-                                    style={{ display: "inline-flex" }}
-                                  >
-                                    <SourceConnectorControl projectId={pid} source={s} onlyButton />
-                                  </div>
-                                )}
                                 <button
                                   type="button"
                                   className="btn-secondary"
@@ -8510,19 +8926,6 @@ function AppInner({
                           {editingSource ? <Pencil size={15} /> : preflightGate.allPass ? <Plus size={15} /> : <Lock size={15} />}
                           {editingSource ? "Save Changes" : "Add Source"}
                         </button>
-                        {!editingSource && preflightGate.allPass && (
-                          <button
-                            type="button"
-                            className="btn-primary-blue"
-                            data-testid="autopilot-start"
-                            disabled={busy || preflightGate.running || preflightGate.stale}
-                            onClick={() => handleCreateSource(undefined, { runAutopilot: true })}
-                            title="Save this source and run Discover → Medallion AI → Auto-Approve DEV → Provision → Deploy → Row-Count Validation automatically (DEV only)"
-                            style={{ background: "linear-gradient(135deg, #1d4ed8, #7e22ce)" }}
-                          >
-                            <Rocket size={15} /> Save &amp; Run Full Autopilot (DEV)
-                          </button>
-                        )}
                       </div>
                     </form>
                     )}
@@ -12631,190 +13034,6 @@ function AppInner({
 
         {page === "Waves" && (
           <>
-            <div style={{ display: "flex", gap: 8, marginBottom: 16, alignItems: "center" }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Promotion Target:</span>
-              {(["ALL", "TEST", "UAT", "PROD"] as const).map((env) => (
-                <button
-                  key={env}
-                  type="button"
-                  onClick={() => {
-                    setDeployActiveEnv(env);
-                    setDeployLogEnvFilter(env);
-                  }}
-                  style={{
-                    padding: "6px 14px",
-                    borderRadius: 6,
-                    fontWeight: 700,
-                    fontSize: 12,
-                    cursor: "pointer",
-                    border: (deployActiveEnv === env || (env === "ALL" && deployActiveEnv === "DEV")) ? "1px solid #2563eb" : "1px solid #e2e8f0",
-                    background: (deployActiveEnv === env || (env === "ALL" && deployActiveEnv === "DEV")) ? "#2563eb" : "#f8fafc",
-                    color: (deployActiveEnv === env || (env === "ALL" && deployActiveEnv === "DEV")) ? "#ffffff" : "#475569",
-                    transition: "all 0.15s ease",
-                  }}
-                >
-                  {env === "ALL" ? "All Environments (Studio)" : `${env} Promotion`}
-                </button>
-              ))}
-            </div>
-
-            {/* Prompt Promotion Studio (Single-Release Governed Prompt Flow) */}
-            {(deployActiveEnv === "ALL" || deployActiveEnv === "DEV") && (
-              <div className="promotion-studio">
-                {autoPromotionStatus?.run && (
-                  <div style={{ marginBottom: 14, padding: "12px 16px", background: "rgba(30, 41, 59, 0.8)", border: "1px solid rgba(59, 130, 246, 0.35)", borderRadius: 8 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <div>
-                        <small style={{ color: "#60a5fa", fontWeight: 700, letterSpacing: "0.08em" }}>AUTOMATED MASTER PROMOTION ACTIVE</small>
-                        <h4 style={{ margin: "2px 0 0", fontSize: 13, display: "flex", alignItems: "center", gap: 8 }}>
-                          Run {autoPromotionStatus.run.run_id} · {autoPromotionStatus.run.current_operation}
-                        </h4>
-                      </div>
-                      <Badge s={autoPromotionStatus?.run?.status || "NOT_STARTED"} />
-                    </div>
-                    {autoPromotionStatus.is_active && (
-                      <small style={{ color: "#94a3b8", display: "block", marginTop: 4 }}>
-                        Individual environment promotion buttons are temporarily disabled to prevent conflicting operations.
-                      </small>
-                    )}
-                  </div>
-                )}
-                <div className="prompt-studio-head">
-                  <div className="prompt-studio-title">
-                    <Sparkles size={20} color="#5b8cff" />
-                    <div>
-                      <h3>Release 5 · Prompt Promotion Studio</h3>
-                      <p>
-                        Promote one approved immutable release at a time through TEST, UAT, and PROD.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="prompt-badge"><ShieldCheck size={12} /> Environment governed</span>
-                </div>
-                <div className="prompt-input-row">
-                  <input
-                    value={promotionPrompt}
-                    onChange={(e) => setPromotionPrompt(e.target.value)}
-                    placeholder="Promote approved DEV release to TEST"
-                    disabled={busy || promotionRunning}
-                  />
-                  <button
-                    className="primary-action"
-                    disabled={!pid || busy || promotionRunning || !promotionPrompt.trim()}
-                    onClick={() => generatePromotionPlan()}
-                  >
-                    <Command size={15} /> Generate Promotion Plan
-                  </button>
-                </div>
-                <div className="prompt-quick-chips">
-                  <span>Quick prompts:</span>
-                  {[
-                    "Promote approved DEV release to TEST",
-                    "Promote approved TEST release to UAT",
-                    "Promote approved UAT release to PROD",
-                  ].map((template) => (
-                    <button
-                      key={template}
-                      className="prompt-chip"
-                      disabled={busy || promotionRunning}
-                      onClick={() => {
-                        setPromotionPrompt(template);
-                        generatePromotionPlan(template);
-                      }}
-                    >
-                      {template}
-                    </button>
-                  ))}
-                </div>
-
-                {promotionPlan && (
-                  <div className="prompt-plan-card">
-                    {promotionPlan.status === "NEEDS_USER_INPUT" ? (
-                      <div className="promotion-blocked">
-                        <b><ShieldAlert size={16} /> Promotion prerequisites required</b>
-                        <ul>
-                          {promotionPlan.blockers?.map((blocker: string, index: number) => (
-                            <li key={index}>{blocker}</li>
-                          ))}
-                        </ul>
-                        {promotionPlan.actionable_steps?.[0] && (
-                          <small><strong>Next action:</strong> {promotionPlan.actionable_steps[0]}</small>
-                        )}
-                      </div>
-                    ) : (
-                      <>
-                        <div className="promotion-plan-head">
-                          <div>
-                            <small>GOVERNED SINGLE-ENVIRONMENT PLAN</small>
-                            <h4>
-                              {promotionPlan.intent?.source_environment} → {promotionPlan.intent?.target_environment}
-                              <Badge s={promotionPlan.status} />
-                            </h4>
-                          </div>
-                          {promotionPlan.status === "PENDING_APPROVAL" && (
-                            <button
-                              className="primary-action"
-                              disabled={busy || promotionRunning}
-                              onClick={executePromotionPlan}
-                            >
-                              <ShieldCheck size={15} />
-                              {promotionPlan.intent?.target_environment === "PROD"
-                                ? "Confirm & Promote to PROD"
-                                : `Approve & Promote to ${promotionPlan.intent?.target_environment}`}
-                            </button>
-                          )}
-                        </div>
-                        <div className="prompt-impact-grid">
-                          <div className="prompt-impact-item"><span>Approved artifacts</span><b>{promotionPlan.impact?.artifact_count || 0}</b></div>
-                          <div className="prompt-impact-item"><span>Source manifest</span><code>{promotionPlan.impact?.source_deployment_run_id || "-"}</code></div>
-                          <div className="prompt-impact-item"><span>Target catalog</span><code>{promotionPlan.intent?.target_catalog || "-"}</code></div>
-                          <div className="prompt-impact-item"><span>Risk</span><b>{promotionPlan.impact?.risk_level}</b></div>
-                        </div>
-                        <div className="prompt-stages-list promotion-stage-list">
-                          {promotionPlan.stages?.map((stage: any) => (
-                            <div className="prompt-stage-pill" key={stage.stage}>
-                              <b>{stage.title}</b><small>{stage.stage}</small>
-                            </div>
-                          ))}
-                        </div>
-                        <div className="promotion-safety-note">
-                          <ShieldCheck size={14} /> No AI regeneration · no environment skipping · PROD requires separate confirmation
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {promotionExecution && (
-                  <div className="prompt-exec-card">
-                    <div className="promotion-exec-head">
-                      <div>
-                        <small>EXECUTION {promotionExecution.run_id}</small>
-                        <b>{promotionExecution.source_environment} → {promotionExecution.target_environment}</b>
-                      </div>
-                      <Badge s={promotionExecution?.status || "NOT_STARTED"} />
-                    </div>
-                    <div className="prompt-exec-stages promotion-exec-stages">
-                      {Object.entries(promotionExecution.stages || {}).map(([name, stage]: [string, any]) => (
-                        <div className="prompt-exec-step" key={name}>
-                          <span>{name}</span><Badge s={stage?.status || "NOT_STARTED"} />
-                          {stage.deployed_count !== undefined && <small>{stage.deployed_count} deployed</small>}
-                          {stage.passed !== undefined && <small>{stage.passed} reconciled</small>}
-                        </div>
-                      ))}
-                    </div>
-                    {promotionExecution?.status === "FAILED" && (
-                      <div className="prompt-exec-error">
-                        <b><ShieldAlert size={15} /> Failed stage: {promotionExecution.failed_stage}</b>
-                        <span>{promotionExecution.error}</span>
-                        <small><strong>Next action:</strong> {promotionExecution.errors?.[0]?.recommended_action}</small>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              )}
-
               {(deployActiveEnv === "TEST" || deployActiveEnv === "ALL") && (
                 <>
                   <Panel
@@ -14049,7 +14268,44 @@ function AppInner({
 
               {/* Cards Container */}
               <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-                {/* Card 1: Configuration Card & Inputs */}
+                {environmentConfig?.status === "READY" && (
+                  <div
+                    className="card"
+                    style={{
+                      padding: "14px 20px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 12,
+                      borderColor: "rgba(16, 185, 129, 0.35)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <CheckCircle2 size={18} color="#059669" />
+                      <div>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: "#0f172a" }}>
+                          Databricks Credentials Verified &amp; Connected
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#64748b" }}>
+                          Catalog prefix: <b>{environmentConfig.catalog_prefix || "demo"}</b> · Connection READY
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setShowEnvCredentials((v) => !v)}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}
+                    >
+                      <ServerCog size={14} />
+                      {showEnvCredentials ? "Hide Credentials" : "View / Edit Credentials"}
+                    </button>
+                  </div>
+                )}
+
+                {/* Card 1: Configuration Card & Inputs (visible until READY, or when toggled open) */}
+                {(environmentConfig?.status !== "READY" || showEnvCredentials) && (
                 <div id="databricks-config-form" className="card" style={{ padding: "24px 26px" }}>
                 <div className="env-section-tag">
                   <ServerCog size={15} color="#2563eb" />
@@ -14418,8 +14674,10 @@ function AppInner({
                   </div>
                 )}
               </div>
+                )}
 
-              {/* Card 2: Governed DEV Environment Plan */}
+              {/* Card 2: Governed DEV Environment Plan (appears only after credentials pass) */}
+              {environmentConfig?.status === "READY" && (
               <div className="card" style={{ padding: "24px 26px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
                   <div className="env-section-tag" style={{ margin: 0 }}>
@@ -14748,6 +15006,7 @@ function AppInner({
                   </>
                 )}
               </div>
+              )}
               </div>
             </div>
           )}
@@ -15000,57 +15259,6 @@ function AppInner({
                   <span>{stageInfo.forwardText}</span>
                   <ArrowRight size={14} />
                 </button>
-                {autopilot && pid && autopilot.hidden && currentStage >= 3 && (
-                  <button
-                    type="button"
-                    data-testid="autopilot-reopen"
-                    onClick={() => setAutopilot({ ...autopilot, hidden: false })}
-                    title="Open Autopilot Agent live progress panel"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 8,
-                      padding: "4px 14px 4px 7px",
-                      borderRadius: 999,
-                      border: "2px solid #ffffff",
-                      cursor: "pointer",
-                      color: "#ffffff",
-                      background: "linear-gradient(135deg, #2563eb 0%, #6d28d9 100%)",
-                      boxShadow: "0 4px 16px rgba(37,99,235,0.35), 0 0 0 1px rgba(124,58,237,0.22)",
-                      transition: "transform 0.15s ease, box-shadow 0.15s ease",
-                    }}
-                  >
-                    <svg width="30" height="30" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                      <circle cx="18" cy="18" r="17" fill="rgba(255,255,255,0.14)" />
-                      <line x1="18" y1="4.5" x2="18" y2="8.5" stroke="#e0e7ff" strokeWidth="2" strokeLinecap="round" />
-                      <circle cx="18" cy="4" r="1.8" fill="#38bdf8" />
-                      <rect x="8.5" y="9" width="19" height="16" rx="8" fill="#eef2ff" />
-                      <circle cx="7.5" cy="17" r="2" fill="#c7d2fe" />
-                      <circle cx="28.5" cy="17" r="2" fill="#c7d2fe" />
-                      <rect x="11.2" y="12.5" width="13.6" height="8.5" rx="4.2" fill="#0f172a" />
-                      <circle cx="15" cy="16.8" r="2" fill="#38bdf8" />
-                      <circle cx="21" cy="16.8" r="2" fill="#38bdf8" />
-                      <path d="M14 27c1.2 1.8 6.8 1.8 8 0" stroke="#c7d2fe" strokeWidth="2" strokeLinecap="round" />
-                      <path d="M6 9l1-2 1 2 2 1-2 1-1 2-1-2-2-1 2-1z" fill="#e0e7ff" />
-                    </svg>
-                    <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", lineHeight: 1.15 }}>
-                      <span style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: "-0.01em" }}>Autopilot Agent</span>
-                      <span
-                        style={{
-                          marginTop: 2,
-                          fontSize: 9.5,
-                          fontWeight: 600,
-                          padding: "1px 7px",
-                          borderRadius: 999,
-                          background: "rgba(15,23,42,0.42)",
-                          color: "#e0e7ff",
-                        }}
-                      >
-                        AI-Powered Execution
-                      </span>
-                    </span>
-                  </button>
-                )}
               </div>
             </footer>
           );
@@ -15192,18 +15400,17 @@ function AppInner({
         )}
       </main>
 
-      {autopilot && pid && !autopilot.hidden && page !== "Projects" && (
-        <AutopilotDrawer
-          projectId={pid}
-          runId={autopilot.runId}
-          initialRun={autopilot.initial}
-          onClose={() => setAutopilot({ ...autopilot, hidden: true })}
-          onRunUpdate={handleAutopilotRunUpdate}
-          onFinished={() => {
-            refresh().catch(() => undefined);
-          }}
-        />
-      )}
+      <AgentCoPilotDrawer
+        open={agentOpen}
+        onOpenChange={setAgentOpen}
+        startSignal={agentStartSignal}
+        projectId={pid}
+        onSync={handleAgentSync}
+        onRefresh={() => {
+          refresh().catch(() => undefined);
+        }}
+        onStageChange={setAgentStage}
+      />
 
       {/* Floating In-View Toast Notification System */}
       {msg && (

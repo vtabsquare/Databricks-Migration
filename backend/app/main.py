@@ -9,6 +9,7 @@ from app.core.database import Base, SessionLocal, engine
 from app.core.security import hash_password
 from app.api.routes import router
 from app.api.connectors import router as connector_router
+from app.api.agent import router as agent_router
 from app.models.entities import User
 from app.models import canonical
 from app.services.engine import uid
@@ -41,7 +42,7 @@ async def lifespan(app: FastAPI):
     yield
     stop_scheduler()
 
-app=FastAPI(title=s.app_name,version="2.5.0-remediation.1",lifespan=lifespan)
+app=FastAPI(title=s.app_name,version="3.0.0",lifespan=lifespan)
 
 @app.exception_handler(DatabaseTimeout)
 async def database_busy(request, exc):
@@ -66,6 +67,7 @@ class SecurityHeaders(BaseHTTPMiddleware):
 app.add_middleware(SecurityHeaders)
 app.include_router(router)
 app.include_router(connector_router)
+app.include_router(agent_router)
 @app.get("/health", tags=["System"])
 @app.get("/healthz", tags=["System"])
 async def root_health():

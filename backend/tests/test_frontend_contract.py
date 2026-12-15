@@ -11,7 +11,7 @@ def test_frontend_has_no_recovery_placeholder():
     assert "Infer fact/dimension" in app
     assert "Analyze consumers" in app
     assert "Generate stage artifacts" in app
-    assert "2.5.0 REMEDIATION_1" in app
+    assert "3.0.0 AI_COPILOT" in app
     assert "Parse and Ground Prompt" in app
     assert "Approve Exact Plan" in app
     assert "Validate in Databricks" in app
