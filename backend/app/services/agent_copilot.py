@@ -25,10 +25,12 @@ from typing import Any, Callable
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 
+from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.models.entities import AgentSession, MigrationObject, MigrationProject, MigrationSource
+from app.models.entities import AgentSession, MigrationObject, MigrationProject, MigrationRun, MigrationSchedule, MigrationSource
 from app.services import agent_advisor, agent_brain, autopilot, deployment, environment_provisioning as env, source_preflight
 from app.services.agent_brain import redact
+from app.services.engine import uid
 from app.services.source_adapters import DEFAULT_PORTS, normalize_engine
 from app.services.source_connector import universal_agent_info
 
@@ -456,7 +458,10 @@ def run_job(session_id: str, job_id: str, step: Step, principal: dict[str, Any])
                 current = STEPS[name](agent, **args)
             except _Redirect as redirect:
                 current = redirect.step
-        agent._mutate(lambda state: state.update({"job": None, "status": WAITING_USER_INPUT}))
+        agent._mutate(lambda state: state.update({
+            "job": None,
+            "status": COMPLETED if state.get("status") == COMPLETED else WAITING_USER_INPUT,
+        }))
     except _Superseded:
         pass
     except Exception as exc:  # noqa: BLE001 - shown to the user with a Retry button
@@ -1166,6 +1171,30 @@ def step_summary(agent: Agent) -> None:
                    "Promotion beyond DEV is a human decision, so I stop here"])
 
 
+def step_schedule_refresh(agent: Agent, frequency: str = "DAILY", scheduled_time: str = "02:00") -> None:
+    from app.services.scheduler_service import compute_next_run_at
+    if not get_settings().incremental_sync_enabled:
+        agent.go(9, "Waves")
+        agent.say("Incremental sync is currently disabled in server settings. I've opened Stage 9: Lifecycle & Waves so you can review it.")
+        agent.set(status=COMPLETED)
+        return
+    with agent.tool("Scheduling daily incremental data refresh", "zap"):
+        schedule = agent.db.scalars(select(MigrationSchedule).where(MigrationSchedule.project_id == agent.project_id)).first()
+        if not schedule:
+            schedule = MigrationSchedule(id=uid("SCH"), project_id=agent.project_id)
+            agent.db.add(schedule)
+        schedule.frequency = frequency.upper()
+        schedule.scheduled_time = scheduled_time
+        schedule.timezone = schedule.timezone or "UTC"
+        schedule.timezone_offset = schedule.timezone_offset or 0
+        schedule.is_enabled = True
+        schedule.next_run_at = compute_next_run_at(schedule.frequency, schedule.scheduled_time, schedule.timezone_offset or 0)
+        agent.db.commit()
+    agent.go(9, "Waves")
+    agent.say(f"Scheduled **{frequency.lower()}** incremental data refreshes at **{scheduled_time} UTC**. You can adjust the schedule anytime in Stage 9: Lifecycle & Waves.")
+    agent.set(status=COMPLETED)
+
+
 # ------------------------------------------------------------------------------------------------
 # Changes requested in natural language or with Backtrack
 # ------------------------------------------------------------------------------------------------
@@ -1269,7 +1298,7 @@ STEPS: dict[str, Callable[..., Step | None]] = {
     "cloud_consent": step_cloud_consent, "source_form": step_source_form, "source_values": step_source_values,
     "probe": step_probe, "pick": step_pick, "picked": step_picked, "verify": step_verify, "save_source": step_save_source,
     "begin": step_begin, "clear_others": step_clear_others, "pipeline": step_pipeline, "diagnose": step_diagnose,
-    "fix": step_fix, "edit_source": step_edit_source, "summary": step_summary, "change": step_change,
+    "fix": step_fix, "edit_source": step_edit_source, "summary": step_summary, "schedule_refresh": step_schedule_refresh, "change": step_change,
     "ask_again": step_ask_again, "backtrack": step_backtrack,
 }
 STEP_LABELS = {
@@ -1277,7 +1306,7 @@ STEP_LABELS = {
     "catalog": "Preparing the DEV catalog", "source": "Looking at your sources", "local_agent": "Checking the migration agent",
     "probe": "Looking for databases", "verify": "Checking the source", "save_source": "Saving the source",
     "pipeline": "Migrating to DEV", "diagnose": "Analysing the error", "fix": "Applying the fix", "change": "Applying your change",
-    "backtrack": "Going back", "clear_others": "Cleaning the inventory",
+    "backtrack": "Going back", "clear_others": "Cleaning the inventory", "schedule_refresh": "Scheduling data refresh",
 }
 # Steps whose arguments may hold credentials are never stored; a retry asks for the values again.
 RETRY_AS = {"custom_environment": "ask_environment_form", "source_values": "source_form"}
@@ -1411,6 +1440,19 @@ def _answer_summary(state, card, answer, **_) -> Answered:
     return action["label"], None
 
 
+def _answer_prod_refresh(state, card, answer, **_) -> Answered:
+    option = _chosen(card, answer)
+    if option["id"] == "schedule_daily":
+        return option["label"], ("schedule_refresh", {"frequency": "DAILY", "scheduled_time": "02:00"})
+    if option["id"] == "configure_schedule":
+        _go(state, 9, "Waves")
+        state["reply_after_answer"] = "I've opened Stage 9: Lifecycle & Waves so you can customize your incremental refresh frequency, time, and notifications."
+    else:
+        state["reply_after_answer"] = "No problem — your PROD tables stay as they are, and you can enable scheduled refreshes anytime in Stage 9: Lifecycle & Waves."
+    state["status"] = COMPLETED
+    return option["label"], None
+
+
 def _answer_confirm(state, card, answer, **_) -> Answered:
     option = _chosen(card, answer)
     change = card["change"]
@@ -1424,7 +1466,7 @@ ANSWERS: dict[str, Callable[..., Answered]] = {
     "engine": _answer_engine, "consent": _answer_consent, "source_form": _answer_source_form, "bundle": _answer_bundle,
     "pick": _answer_pick, "conflict": _answer_conflict, "paused": _answer_paused,
     "studio_prompt_mode": _answer_studio_prompt_mode, "error": _answer_error,
-    "crash": _answer_crash, "summary": _answer_summary, "confirm": _answer_confirm,
+    "crash": _answer_crash, "summary": _answer_summary, "prod_refresh": _answer_prod_refresh, "confirm": _answer_confirm,
 }
 
 
@@ -1880,6 +1922,42 @@ def tick(session_id: str, principal: dict[str, Any]) -> Job | None:
         except _Superseded:
             pass
         return None
+    if state["status"] in {COMPLETED, WAITING_USER_INPUT} and state.get("project_id") and not state.get("prod_refresh_prompted"):
+        with SessionLocal() as db:
+            prod_done = db.scalars(select(MigrationRun.id).where(
+                MigrationRun.project_id == state["project_id"],
+                MigrationRun.stage == "PROD_DEPLOYMENT",
+                MigrationRun.status == "PASSED",
+            )).first()
+            sched = db.scalars(select(MigrationSchedule).where(
+                MigrationSchedule.project_id == state["project_id"],
+            )).first()
+        if prod_done and not (sched and sched.is_enabled):
+            def offer_prod_refresh(state: dict[str, Any]) -> None:
+                if state.get("job") or state.get("prod_refresh_prompted"):
+                    return None
+                state["prod_refresh_prompted"] = True
+                active = _card(state, state.get("active_card"))
+                if active and active.get("handler") == "summary" and not active.get("answered"):
+                    active["answered"] = "prod_promoted"
+                _post_card(
+                    state,
+                    "PROD promotion is complete! Would you like to schedule recurring incremental data refreshes for this project?",
+                    _choice("prod_refresh", [
+                        _option("schedule_daily", "Schedule Daily Refresh (02:00 UTC)",
+                                "Enable automated daily incremental syncs and watermark tracking",
+                                "schedule daily", "daily", "yes", "schedule"),
+                        _option("configure_schedule", "Customize Schedule in Lifecycle & Waves",
+                                "Open Stage 9 to set hourly/weekly frequency, time, or notifications",
+                                "customize", "configure", "waves"),
+                        _option("skip_refresh", "Not now",
+                                "Keep manual refreshes only",
+                                "not now", "skip", "no"),
+                    ]),
+                )
+                state["status"] = WAITING_USER_INPUT
+            mutate(session_id, offer_prod_refresh)
+            return None
     if state["status"] != WAITING_LOCAL_AGENT or not state.get("project_id"):
         return None
     if universal_agent_info(state["project_id"])["status"] != "ONLINE":
@@ -1921,7 +1999,7 @@ def _quick_chips(state: dict[str, Any]) -> list[str]:
     return {
         "environment": ["Start with trial", "Enter my credentials"], "pick": ["Choose another source"],
         "error": ["Explain this error", "Skip ungrounded tables", "Change source"], "paused": ["Resume", "Skip temp tables"],
-        "summary": ["List the tables", "Use another catalog"], "bundle": ["What are you waiting for?", "Change source"],
+        "summary": ["List the tables", "Use another catalog"], "prod_refresh": ["Schedule Daily Refresh (02:00 UTC)", "Customize Schedule in Lifecycle & Waves", "Not now"], "bundle": ["What are you waiting for?", "Change source"],
     }.get(card.get("handler"), ["Where are we?"])
 
 

@@ -1101,12 +1101,15 @@
   border: 1px solid rgba(227, 233, 242, 0.85);
   border-radius: 16px;
   box-shadow: 0 12px 34px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  overflow: visible !important;
+  min-width: 0;
+  overflow: hidden;
   padding-bottom: 6px;
 }
 
 .projects-table-wrapper {
-  overflow: visible !important;
+  overflow-x: auto !important;
+  overflow-y: visible;
+  max-width: 100%;
   border-radius: 14px;
   min-height: 260px;
 }
@@ -1136,7 +1139,7 @@
 
 .projects-table th {
   background: #f8fafc;
-  padding: 12px 16px;
+  padding: 11px 10px;
   color: #64748b;
   font-size: 11px;
   font-weight: 700;
@@ -1147,7 +1150,7 @@
 }
 
 .projects-table td {
-  padding: 14px 16px;
+  padding: 12px 10px;
   border-bottom: 1px solid #f1f5f9;
   color: #334155;
   vertical-align: middle;
@@ -8789,6 +8792,164 @@ body {
   background: rgba(15, 23, 42, 0.82) !important;
   border-color: rgba(148, 163, 184, 0.35) !important;
   color: #f1f5f9 !important;
+}
+
+/* Dark Mode: Top Workspace Phase Stepper */
+:root[data-theme="dark"] .wps-shell {
+  background: rgba(15, 23, 42, 0.78) !important;
+  border-color: rgba(148, 163, 184, 0.22) !important;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+}
+:root[data-theme="dark"] .wps-phase-title {
+  color: #f8fafc !important;
+}
+:root[data-theme="dark"] .wps-phase-pill {
+  background: rgba(37, 99, 235, 0.24) !important;
+  border-color: rgba(96, 165, 250, 0.38) !important;
+  color: #93c5fd !important;
+}
+:root[data-theme="dark"] .wps-bc-pill {
+  background: rgba(30, 41, 59, 0.8) !important;
+  border-color: rgba(148, 163, 184, 0.24) !important;
+  color: #cbd5e1 !important;
+}
+:root[data-theme="dark"] .wps-bc-pill.active {
+  background: rgba(37, 99, 235, 0.24) !important;
+  border-color: rgba(96, 165, 250, 0.45) !important;
+  color: #93c5fd !important;
+}
+:root[data-theme="dark"] .wps-bc-pill.complete {
+  background: rgba(16, 185, 129, 0.18) !important;
+  border-color: rgba(52, 211, 153, 0.38) !important;
+  color: #6ee7b7 !important;
+}
+:root[data-theme="dark"] .wps-bc-pill.locked {
+  background: rgba(15, 23, 42, 0.65) !important;
+  border-color: rgba(100, 116, 139, 0.25) !important;
+  color: #64748b !important;
+}
+:root[data-theme="dark"] .wps-bc-arrow {
+  color: #64748b !important;
+}
+:root[data-theme="dark"] .wps-gov-badge {
+  background: rgba(16, 185, 129, 0.16) !important;
+  border-color: rgba(52, 211, 153, 0.32) !important;
+  color: #6ee7b7 !important;
+}
+:root[data-theme="dark"] .wps-rel-badge {
+  background: rgba(99, 102, 241, 0.18) !important;
+  border-color: rgba(129, 140, 248, 0.35) !important;
+  color: #c7d2fe !important;
+}
+:root[data-theme="dark"] .wps-stage-card {
+  background: rgba(30, 41, 59, 0.72) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  box-shadow: none !important;
+}
+:root[data-theme="dark"] .wps-stage-card:hover {
+  background: rgba(30, 41, 59, 0.95) !important;
+  border-color: rgba(96, 165, 250, 0.45) !important;
+}
+:root[data-theme="dark"] .wps-stage-card.active {
+  background: rgba(37, 99, 235, 0.22) !important;
+  border-color: rgba(56, 189, 248, 0.65) !important;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 8px 20px rgba(2, 6, 23, 0.35) !important;
+}
+:root[data-theme="dark"] .wps-stage-card.completed {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(52, 211, 153, 0.38) !important;
+}
+:root[data-theme="dark"] .wps-stage-title {
+  color: #f1f5f9 !important;
+}
+:root[data-theme="dark"] .wps-stage-card.active .wps-stage-title {
+  color: #7dd3fc !important;
+}
+:root[data-theme="dark"] .wps-stage-sub {
+  color: #94a3b8 !important;
+}
+:root[data-theme="dark"] .wps-stage-card.active .wps-stage-sub {
+  color: #60a5fa !important;
+}
+:root[data-theme="dark"] .wps-stage-card.completed .wps-stage-sub {
+  color: #34d399 !important;
+}
+:root[data-theme="dark"] .wps-stage-circle.pending {
+  background: rgba(51, 65, 85, 0.85) !important;
+  border-color: rgba(148, 163, 184, 0.3) !important;
+  color: #cbd5e1 !important;
+}
+:root[data-theme="dark"] .wps-stage-connector {
+  background: rgba(148, 163, 184, 0.25) !important;
+}
+
+/* Dark Mode: Migration Projects Table Rows, Pills & Controls */
+:root[data-theme="dark"] .projects-table td {
+  border-bottom-color: rgba(148, 163, 184, 0.14) !important;
+}
+:root[data-theme="dark"] .project-row:hover td {
+  background-color: rgba(30, 41, 59, 0.72) !important;
+}
+:root[data-theme="dark"] .project-row.selected-row td {
+  background: rgba(37, 99, 235, 0.2) !important;
+  border-top: 2px solid #38bdf8 !important;
+  border-bottom: 2px solid #38bdf8 !important;
+}
+:root[data-theme="dark"] .project-row.selected-row:hover td {
+  background: rgba(37, 99, 235, 0.28) !important;
+}
+:root[data-theme="dark"] .project-row.selected-row td:first-child {
+  border-left: 6px solid #38bdf8 !important;
+}
+:root[data-theme="dark"] .project-row.selected-row td:last-child {
+  border-right: 2px solid #38bdf8 !important;
+}
+:root[data-theme="dark"] .project-row.selected-row .project-title {
+  color: #7dd3fc !important;
+}
+:root[data-theme="dark"] .project-id-mono {
+  background: rgba(30, 41, 59, 0.85) !important;
+  border-color: rgba(148, 163, 184, 0.22) !important;
+  color: #94a3b8 !important;
+}
+:root[data-theme="dark"] .target-badge,
+:root[data-theme="dark"] .stage-badge,
+:root[data-theme="dark"] .pending-source-tag,
+:root[data-theme="dark"] .owner-avatar {
+  background: rgba(30, 41, 59, 0.88) !important;
+  border-color: rgba(148, 163, 184, 0.24) !important;
+  color: #e2e8f0 !important;
+}
+:root[data-theme="dark"] .progress-text {
+  color: #f1f5f9 !important;
+}
+:root[data-theme="dark"] .progress-track {
+  background: rgba(51, 65, 85, 0.8) !important;
+}
+:root[data-theme="dark"] .status-pill.active {
+  background: rgba(16, 185, 129, 0.18) !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+  color: #6ee7b7 !important;
+}
+:root[data-theme="dark"] .menu-trigger-btn {
+  background: rgba(30, 41, 59, 0.82) !important;
+  border-color: rgba(148, 163, 184, 0.25) !important;
+  color: #cbd5e1 !important;
+}
+:root[data-theme="dark"] .actions-dropdown {
+  background: rgba(15, 23, 42, 0.96) !important;
+  border-color: rgba(148, 163, 184, 0.25) !important;
+}
+:root[data-theme="dark"] .actions-dropdown button {
+  color: #e2e8f0 !important;
+}
+:root[data-theme="dark"] .actions-dropdown button:hover {
+  background: rgba(37, 99, 235, 0.22) !important;
+}
+:root[data-theme="dark"] .projects-card-header,
+:root[data-theme="dark"] .projects-pagination {
+  border-color: rgba(148, 163, 184, 0.16) !important;
+  color: #94a3b8 !important;
 }
 
 

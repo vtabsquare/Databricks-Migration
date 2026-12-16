@@ -415,6 +415,7 @@ def ready(client, auth_headers, db, databricks, source_db, monkeypatch):
     """A conversation that stands at the database picker, with the runtime mocked."""
     _mock_discovery(monkeypatch)
     calls = _mock_runtime(monkeypatch)
+    monkeypatch.setattr("app.services.prompt_specification._build_requests_llm", lambda *a, **kw: None)
     chat = _to_source(client, auth_headers)
     chat.pid = _to_pipeline(chat, client, auth_headers, db)
     chat.calls = calls
@@ -806,3 +807,21 @@ def test_custom_studio_prompt_typed_into_open_card_builds_plan(ready, db):
     spec = prompt_specification.latest(db, ready.pid)
     assert spec is not None and spec["prompt"] == custom
     assert {a["layer"] for a in spec["artifacts"]} == {"BRONZE", "SILVER", "GOLD"}
+
+
+def test_prod_promotion_detected_asks_to_schedule_data_refresh(ready, db):
+    from app.models.entities import MigrationRun, MigrationSchedule
+    ready.answer("MigrationDemo")
+    ready.answer("use_default")
+    assert ready.view["status"] == "COMPLETED"
+    ready.answer("review_test")
+    db.add(MigrationRun(id="RUN_PROD_1", project_id=ready.pid, stage="PROD_DEPLOYMENT", environment="PROD", status="PASSED"))
+    db.commit()
+    ready.refresh()
+    assert ready.view["status"] == "WAITING_USER_INPUT"
+    assert [o["id"] for o in ready.card["payload"]["options"]] == ["schedule_daily", "configure_schedule", "skip_refresh"]
+    assert any("PROD promotion is complete" in t for t in ready.texts)
+    ready.answer("schedule_daily")
+    assert ready.view["status"] == "COMPLETED" and ready.view["page"] == "Waves"
+    sched = db.scalars(select(MigrationSchedule).where(MigrationSchedule.project_id == ready.pid)).first()
+    assert sched is not None and sched.is_enabled is True and sched.frequency == "DAILY"

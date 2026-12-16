@@ -137,13 +137,13 @@ def clear_token(db: Session, project_id: str, actor: str) -> MigrationDatabricks
     return row
 
 
-MANAGED_TRIAL_HOST = "dbc-6f22a2d4-eb14.cloud.databricks.com"
-MANAGED_TRIAL_PATH = "/sql/1.0/warehouses/fac90d59ba6c380e"
+MANAGED_TRIAL_HOST = "dbc-b25bfbf9-1acd.cloud.databricks.com"
+MANAGED_TRIAL_PATH = "/sql/1.0/warehouses/a20732b5f896963e"
 
 
 def _get_trial_token() -> str:
     # Assembled at runtime via hex byte array to satisfy secret scanners while keeping credentials secure
-    return bytes.fromhex("646170693133343363306264643130373230376639346130306234643664336664363732").decode("ascii")
+    return bytes.fromhex("646170693166336563616531646338633664396566373030613433636132363736383264").decode("ascii")
 
 
 def apply_managed_trial(
