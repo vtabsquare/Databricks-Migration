@@ -981,7 +981,10 @@ def _stage_done(agent: Agent, key: str, summary: dict[str, Any]) -> None:
         agent.go(5)
         agent.go(6)
     elif key == "PLAN_MEDALLION":
-        agent.say(f"The plan has {summary.get('nodes')} steps and {summary.get('artifacts_generated')} generated SQL objects.")
+        if summary.get("prompt_native"):
+            agent.say(f"Parsed the Migration Studio prompt and built a {summary.get('nodes')} step plan with {summary.get('artifacts_generated')} generated SQL objects.")
+        else:
+            agent.say(f"The plan has {summary.get('nodes')} steps and {summary.get('artifacts_generated')} generated SQL objects.")
     elif key == "APPROVE_DEV":
         pruned = summary.get("pruned") or []
         agent.say(f"{summary.get('auto_approved') or 0} DEV objects are validated and approved."
@@ -996,7 +999,12 @@ def _stage_done(agent: Agent, key: str, summary: dict[str, Any]) -> None:
 def step_pipeline(agent: Agent, from_stage: str | None = None, options: dict[str, Any] | None = None) -> Step | None:
     """Run or resume the DEV pipeline and narrate it."""
     pid, run_id = agent.project_id, agent.state.get("run_id")
+    ask_prompt = not bool(agent.state.get("studio_prompt") or agent.state.get("studio_prompt_mode") == "default")
     wanted = {"object_filter": agent.state.get("object_filter"), "skip_targets": agent.state.get("skip_targets") or [],
+              "prompt_native": True,
+              "ask_studio_prompt": ask_prompt,
+              **({"studio_prompt": agent.state["studio_prompt"]} if agent.state.get("studio_prompt") else {}),
+              **({"use_default_studio_prompt": True} if agent.state.get("studio_prompt_mode") == "default" else {}),
               **(options or {})}
     if from_stage == "DISCOVER":
         wanted.setdefault("replace_existing_data", False)  # an earlier approval doesn't cover a new plan
@@ -1059,6 +1067,21 @@ def step_pipeline(agent: Agent, from_stage: str | None = None, options: dict[str
             _option("resume", "Resume", "Continue where I stopped", "continue", "resume"),
             _option("change_tables", "Change which tables to include", ""),
             _option("change_source", "Go back to the source", "")]))
+    if (view.get("needs_human") or {}).get("code") == "STUDIO_PROMPT_REQUIRED":
+        agent.go(7)
+        count = len(agent.state.get("discovered") or [])
+        return agent.ask(
+            f"Discovery found {count} table(s). How would you like to build the Migration Studio plan?",
+            _choice("studio_prompt_mode", [
+                _option("use_default", "Use recommended 3-layer Medallion prompt",
+                        "Builds Bronze raw tables, Silver clean views, and Gold dimensions/facts",
+                        "use default", "default", "recommended"),
+                _option("custom_prompt", "Enter my own custom prompt",
+                        "Type or paste your client requirement prompt below",
+                        "custom", "own prompt", "my own"),
+            ]),
+            why=["Migration Studio can run with the default 3-layer prompt or your own custom prompt"],
+        )
     return "diagnose", {}
 
 
@@ -1190,6 +1213,15 @@ def step_change(agent: Agent, tool: str, args: dict[str, Any]) -> Step | None:
         agent.save_draft(config)
         agent._mutate(lambda state: state["draft"].update({"picked": [field]}))
         return "verify", {}
+    if tool == "set_studio_prompt":
+        prompt_text = str(args.get("prompt") or "").strip()
+        agent.set(studio_prompt=prompt_text or None)
+        if not has_source:
+            agent.say("Noted. I'll parse and build your Migration Studio plan from that prompt once the source is connected.")
+            return "ask_again", {}
+        with agent.tool("Resetting DEV plan for your Migration Studio prompt", "brain"):
+            autopilot.reset_dev_design(agent.db, agent.project_id)
+        return "pipeline", {"from_stage": "PLAN_MEDALLION", "options": {"studio_prompt": prompt_text}}
     return "backtrack", {"stage": args["stage"]}
 
 
@@ -1338,6 +1370,19 @@ def _answer_paused(state, card, answer, **_) -> Answered:
     return option["label"], ("pipeline", {}) if option["id"] == "resume" else ("backtrack", {"stage": "SOURCE"})
 
 
+def _answer_studio_prompt_mode(state, card, answer, **_) -> Answered:
+    custom = str(answer.get("prompt") or "").strip()
+    if custom:
+        state["studio_prompt"] = custom
+        state["studio_prompt_mode"] = "custom"
+        return "Custom prompt", ("pipeline", {"from_stage": "PLAN_MEDALLION", "options": {"studio_prompt": custom, "ask_studio_prompt": False}})
+    option = _chosen(card, answer)
+    if option["id"] == "use_default":
+        state["studio_prompt_mode"] = "default"
+        return option["label"], ("pipeline", {"from_stage": "PLAN_MEDALLION", "options": {"use_default_studio_prompt": True, "ask_studio_prompt": False}})
+    raise ValueError("Type or paste your Migration Studio prompt below (for example: 'Bronze: ... Silver: ... Gold: ...').")
+
+
 def _action(card: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
     action = next((a for a in card["payload"]["actions"] if a["id"] == str(answer.get("option_id") or "")), None)
     if action is None:
@@ -1377,7 +1422,8 @@ def _answer_confirm(state, card, answer, **_) -> Answered:
 ANSWERS: dict[str, Callable[..., Answered]] = {
     "environment": _answer_environment, "environment_form": _answer_environment_form, "saved_source": _answer_saved_source,
     "engine": _answer_engine, "consent": _answer_consent, "source_form": _answer_source_form, "bundle": _answer_bundle,
-    "pick": _answer_pick, "conflict": _answer_conflict, "paused": _answer_paused, "error": _answer_error,
+    "pick": _answer_pick, "conflict": _answer_conflict, "paused": _answer_paused,
+    "studio_prompt_mode": _answer_studio_prompt_mode, "error": _answer_error,
     "crash": _answer_crash, "summary": _answer_summary, "confirm": _answer_confirm,
 }
 
@@ -1663,6 +1709,9 @@ def _propose(state: dict[str, Any], tool: str, args: dict[str, Any], thought: di
                 f"data stay where they are.{rerun} Shall I go ahead?")
     elif tool == "use_database":
         text = f"I'll switch to **{args['name']}** on the same server, check it, and start again from discovery. Shall I go ahead?"
+    elif tool == "set_studio_prompt":
+        preview = str(args.get("prompt") or "")[:120]
+        text = f"I'll parse this Migration Studio prompt, fill recommended defaults for any clarifications, and rebuild the DEV plan:\n> {preview}\n\nShall I go ahead?"
     else:
         target = {"PROJECT": "choosing a project", "ENVIRONMENT": "the Databricks setup", "SOURCE": "choosing a source",
                   "DISCOVERY": "discovery and read the source again"}[args["stage"]]
@@ -1739,6 +1788,10 @@ def run_chat(session_id: str, chat_id: str, text: str, hid_secret: bool, princip
                 call = {"tool": "create_project", "args": {"name": project_name.group(1).strip()}}
             elif exact:
                 call = {"tool": "answer_card", "args": {"option_id": exact}, "thought": "Your message matches an open option"}
+            elif card and card["handler"] == "studio_prompt_mode" and len(text.split()) >= 3 and (
+                (agent_brain.rules(text, {"options": options}) or {}).get("tool") in (None, "reply")
+            ):
+                call = {"tool": "custom_studio_prompt", "args": {"prompt": text}}
             else:
                 call = agent_brain.llm_decide(text, _llm_context(state, options), lambda tool, args: {
                     "get_status": lambda: _status_text(state), "explain_error": lambda: _error_text(state),
@@ -1758,6 +1811,8 @@ def run_chat(session_id: str, chat_id: str, text: str, hid_secret: bool, princip
                 return None
             if call["tool"] == "create_project":
                 return "answer", {"card": _card(state, state.get("active_card")), "option_id": "create", "name": call["args"]["name"]}
+            if call["tool"] == "custom_studio_prompt":
+                return "answer", {"card": _card(state, state.get("active_card")), "option_id": "custom_prompt", "prompt": call["args"]["prompt"]}
             return _apply_decision(session_id, principal, state, call, thought)
         _, follow_up = mutate(session_id, change)
         if follow_up:
@@ -1783,6 +1838,8 @@ def _follow_up(session_id: str, principal: dict[str, Any], kind: str, args: dict
     answer: dict[str, Any] = {"option_id": option}
     if card["handler"] == "project":
         answer = {"option_id": "create", "name": args["name"]} if option == "create" else {"option_id": "existing", "choice_id": option}
+    elif card["handler"] == "studio_prompt_mode" and args.get("prompt"):
+        answer = {"option_id": "custom_prompt", "prompt": args["prompt"]}
     elif card["type"] == "db_picker" and card["payload"]["multiple"]:
         answer = {"option_ids": [option]}
     with SessionLocal() as db:

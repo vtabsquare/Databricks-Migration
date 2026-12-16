@@ -26,7 +26,7 @@ LLM_DEADLINE_SECONDS = 90.0
 LLM_COOLDOWN_SECONDS = 60.0
 BACKTRACK_STAGES = ("PROJECT", "ENVIRONMENT", "SOURCE", "DISCOVERY")
 
-MUTATING_TOOLS = {"filter_objects", "update_catalog_prefix", "use_database", "backtrack_stage"}
+MUTATING_TOOLS = {"filter_objects", "update_catalog_prefix", "use_database", "backtrack_stage", "set_studio_prompt"}
 READ_TOOLS = {"get_status", "list_objects", "explain_error"}
 CONTROL_TOOLS = {"reply", "pause", "resume", "auto_fix", "answer_card"}
 TOOL_SCHEMA = {
@@ -35,6 +35,7 @@ TOOL_SCHEMA = {
     "update_catalog_prefix": {"prefix": "letters, digits, underscore; the DEV catalog becomes <prefix>_dev"},
     "use_database": {"name": "another database/schema on the same source server"},
     "backtrack_stage": {"stage": "PROJECT | ENVIRONMENT | SOURCE | DISCOVERY"},
+    "set_studio_prompt": {"prompt": "native business requirement prompt for Migration Studio"},
     "answer_card": {"option_id": "id of one option of the open card"},
     "pause": {}, "resume": {}, "auto_fix": {},
     "get_status": {}, "list_objects": {"contains": "optional text"}, "explain_error": {},
@@ -155,6 +156,11 @@ def rules(message: str, view: dict[str, Any]) -> dict[str, Any] | None:
     option = match_option(low, view.get("options") or [])
     if option:
         return {"tool": "answer_card", "args": {"option_id": option}}
+    studio_prompt_match = re.match(r"^(?:use |run |set )?(?:migration )?studio prompt\s*:\s*(.+)$", text, re.I | re.S) or re.match(
+        r"^(?:use |run |set )?prompt\s*:\s*(.+)$", text, re.I | re.S
+    )
+    if studio_prompt_match:
+        return {"tool": "set_studio_prompt", "args": {"prompt": studio_prompt_match.group(1).strip()[:4000]}}
     if re.fullmatch(r"(?:please )?(?:pause|stop|wait|hold on|halt|cancel)(?: .{0,20})?", low):
         return {"tool": "pause", "args": {}}
     if re.search(r"\b(?:auto[- ]?fix|fix (?:it|this|that)|repair it)\b", low) and not re.search(r"\bi (?:have )?fixed\b", low):
@@ -303,6 +309,9 @@ def clean_call(tool: Any, args: Any) -> dict[str, Any] | None:
     if tool == "backtrack_stage":
         stage = str(args.get("stage") or "").strip().upper()
         return {"tool": tool, "args": {"stage": stage}} if stage in BACKTRACK_STAGES else None
+    if tool == "set_studio_prompt":
+        prompt_text = str(args.get("prompt") or "").strip()[:4000]
+        return {"tool": tool, "args": {"prompt": prompt_text}} if prompt_text else None
     if tool == "answer_card":
         return {"tool": tool, "args": {"option_id": str(args.get("option_id") or "")[:200]}}
     if tool == "reply":

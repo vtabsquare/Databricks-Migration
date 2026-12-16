@@ -53,6 +53,7 @@ from app.services import (
     deployment,
     environment_provisioning,
     medallion,
+    prompt_specification,
 )
 from app.services.engine import classify_project, create_mappings, ingest_snapshot, uid
 
@@ -807,7 +808,110 @@ def _stage_discover(ctx: _Context) -> dict[str, Any]:
             "classified": len(unclassified), "catalog": ctx.catalog(), "left_out": len(out_of_scope)}
 
 
+def _stage_plan_medallion_prompt_native(ctx: _Context) -> dict[str, Any]:
+    """Parse & analyze the Migration Studio native prompt, auto-fill recommended defaults, and generate SQL."""
+    explicit_prompt = str(ctx.options.get("studio_prompt") or "").strip()
+    if (
+        ctx.options.get("ask_studio_prompt")
+        and not explicit_prompt
+        and not ctx.options.get("use_default_studio_prompt")
+    ):
+        raise AutopilotNeedsHuman(
+            "STUDIO_PROMPT_REQUIRED",
+            "Choose whether to use the recommended 3-layer Medallion prompt or enter your own custom prompt for Migration Studio.",
+        )
+    objs = list(ctx.db.scalars(select(MigrationObject).where(
+        MigrationObject.project_id == ctx.project_id,
+        MigrationObject.source_id == ctx.source_id,
+    )).all())
+    if explicit_prompt:
+        prompt_text = explicit_prompt
+    else:
+        existing = None if ctx.options.get("object_filter") else prompt_specification.latest(ctx.db, ctx.project_id)
+        if existing and existing.get("source_id") == ctx.source_id and str(existing.get("prompt") or "").strip():
+            prompt_text = str(existing["prompt"]).strip()
+        else:
+            names = [o.object_name for o in objs[:25]]
+            if names:
+                tstr = ", ".join(names)
+                silver_views = ", ".join(f"vw_{prompt_specification._snake(n)}_clean" for n in names)
+                prompt_text = (
+                    f"Bronze: Ingest raw tables {tstr}.\n"
+                    f"Silver: Create cleaned views {silver_views}.\n"
+                    f"Gold: Build dimensional and fact summary tables for {tstr}."
+                )
+            else:
+                prompt_text = (
+                    "Bronze: Ingest all discovered raw tables.\n"
+                    "Silver: Create cleaned views for all discovered tables.\n"
+                    "Gold: Build dimensional and fact summary tables for all discovered tables."
+                )
+
+    spec = prompt_specification.submit(
+        ctx.db, ctx.project_id, prompt_text, ctx.actor,
+        source_id=ctx.source_id, object_ids=[o.id for o in objs] if objs else None,
+    )
+    for _ in range(3):
+        if spec.get("status") != "NEEDS_USER_INPUT":
+            break
+        open_qs = [q for q in (spec.get("clarifications") or []) if q.get("status") == "OPEN"]
+        if not open_qs:
+            break
+        answers = {
+            q["key"]: (q.get("recommended_answer") or (q["choices"][0] if q.get("choices") else "yes"))
+            for q in open_qs
+        }
+        spec = prompt_specification.answer_clarifications(ctx.db, ctx.project_id, spec["id"], answers, ctx.actor)
+        summary_pairs = ", ".join(f"{k}={v}" for k, v in answers.items())
+        ctx.emit({"type": "AUTO_APPROVED", "message": f"Auto-answered {len(answers)} prompt clarification(s) with recommended defaults ({summary_pairs[:160]})."})
+
+    if spec.get("status") == "PENDING_PLAN_APPROVAL":
+        spec = prompt_specification.approve_plan(
+            ctx.db, ctx.project_id, spec["id"], ctx.actor, "APPROVED", "Auto-approved by Migration Co-Pilot"
+        )
+    elif spec.get("status") != "PLAN_APPROVED":
+        raise AutopilotStageFailure(
+            "PROMPT_PLAN_BLOCKED",
+            f"Migration Studio prompt plan is in status {spec.get('status')} and could not be approved automatically. "
+            "Review the prompt or clarifications in Migration Studio, then Resume.",
+        )
+
+    gen = prompt_specification.generate(ctx.db, ctx.project_id, spec["id"], ctx.actor)
+    if gen.get("status") == "VALIDATING":
+        prompt_specification.validate_target(ctx.db, ctx.project_id, spec["id"])
+    for item in gen.get("generated") or []:
+        avid = item.get("artifact_version_id")
+        if avid:
+            try:
+                prompt_specification.review_artifact(
+                    ctx.db, ctx.project_id, spec["id"], avid, "APPROVED", f"autopilot:{ctx.actor}",
+                    "Auto-approved DEV artifact by Migration Co-Pilot",
+                )
+            except Exception:
+                pass
+
+    node_count = len(spec.get("artifacts") or [])
+    generated = len(gen.get("generated") or [])
+    if generated < 1:
+        raise AutopilotStageFailure(
+            "NO_ARTIFACTS",
+            "Prompt-native generation produced no deployable artifacts. Review the prompt in Migration Studio, then Resume.",
+        )
+    ctx.log(f"Prompt-native plan ({spec['id']}): planned {node_count} node(s); generated {generated} artifact(s).")
+    return {
+        "nodes": node_count,
+        "artifacts_generated": generated,
+        "semantics_inferred": None,
+        "semantics_auto_approved": 0,
+        "remediated": 0,
+        "specification_id": spec["id"],
+        "prompt_native": True,
+    }
+
+
 def _stage_plan_medallion(ctx: _Context) -> dict[str, Any]:
+    if (ctx.options.get("prompt_native") or ctx.options.get("studio_prompt")) and get_settings().prompt_native_design_enabled:
+        return _stage_plan_medallion_prompt_native(ctx)
     semantics = medallion.infer_semantics_hybrid(ctx.db, ctx.project_id)
     pending = [s for s in medallion.list_semantics(ctx.db, ctx.project_id) if s.get("status") != "APPROVED"]
     auto_semantics = 0

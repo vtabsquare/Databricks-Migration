@@ -351,6 +351,7 @@ def test_local_source_waits_for_agent_then_probes_by_itself(client, auth_headers
     assert source_db.requests[-1]["route"] == "agent"
 
     chat.answer("MigrationDemo")
+    chat.answer("use_default")
     assert chat.view["status"] == "COMPLETED", chat.texts[-3:]
     readiness = next(m["card"] for m in chat.view["messages"] if (m.get("card") or {}).get("type") == "progress")
     assert [c["status"] for c in readiness["payload"]["checks"]] == ["PASS"] * 4
@@ -428,6 +429,8 @@ def _tables(db, pid):
 
 def test_full_run_syncs_pages_and_hands_over_without_touching_prod(ready, db):
     ready.answer("MigrationDemo")
+    assert ready.card["type"] == "choice"
+    ready.answer("use_default")
     assert ready.view["status"] == "COMPLETED" and ready.view["status_label"] == "COMPLETED"
     pages = [p["page"] for p in ready.view["pages"]]
     assert pages[-5:] == ["Discovery", "Inventory", "Layer Classification", "Migration Workflow", "Deployments"]
@@ -441,6 +444,7 @@ def test_full_run_syncs_pages_and_hands_over_without_touching_prod(ready, db):
 
 def test_natural_language_selection_filters_objects_after_confirmation(ready, db):
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     everything = _tables(db, ready.pid)
     ready.say("only migrate customers")
     assert ready.view["status"] == "WAITING_USER_INPUT" and [o["id"] for o in ready.card["payload"]["options"]] == ["yes", "no"]
@@ -465,6 +469,7 @@ def test_selection_made_before_discovery_is_applied(ready, db):
     ready.answer("yes")
     assert ready.card["type"] == "db_picker"
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     assert ready.view["status"] == "COMPLETED"
     names = [t.lower() for t in _tables(db, ready.pid)]
     assert names and "customers" not in names
@@ -472,6 +477,7 @@ def test_selection_made_before_discovery_is_applied(ready, db):
 
 def test_unknown_table_name_changes_nothing(ready, db):
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     before = _tables(db, ready.pid)
     ready.say("only migrate custmers")
     assert "Did you mean Customers" in ready.texts[-1] and ready.view["status"] == "COMPLETED"
@@ -480,6 +486,7 @@ def test_unknown_table_name_changes_nothing(ready, db):
 
 def test_catalog_can_be_changed_by_text(ready, databricks):
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     ready.say("Use catalog sales_dev")
     assert "sales_dev" in ready.texts[-1]
     ready.answer("yes")
@@ -504,6 +511,7 @@ def test_message_during_the_run_takes_over_at_the_next_safe_point(ready, db, mon
         return original(ctx)
     monkeypatch.setitem(autopilot.STAGE_HANDLERS, "PLAN_MEDALLION", plan)
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     assert ready.view["status"] == "COMPLETED", ready.texts[-3:]
     assert "customers" not in [t.lower() for t in _tables(db, ready.pid)]
     assert sum(c[0] == "deploy" for c in ready.calls) == 1  # the first plan never reached deployment
@@ -520,11 +528,13 @@ def test_stop_pauses_between_steps_and_resume_finishes(ready, monkeypatch):
     assert ready.view["status"] == "WAITING_USER_INPUT" and "paused" in ready.texts[-1]
     assert not any(c[0] == "deploy" for c in ready.calls)
     ready.say("continue")
+    ready.answer("use_default")
     assert ready.view["status"] == "COMPLETED"
 
 
 def test_backtrack_returns_to_earlier_stages(client, auth_headers, ready, db):
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
 
     def back(stage):
         response = client.post(f"/api/agent/sessions/{ready.id}/backtrack", headers=auth_headers, json={"stage": stage})
@@ -545,11 +555,13 @@ def test_second_source_is_not_mixed_in_silently(ready, db):
     ready.answer("MigrationDemo")
     assert [o["id"] for o in ready.card["payload"]["options"]] == ["replace", "new_project", "mix"]
     ready.answer("replace")
+    ready.answer("use_default")
     assert ready.view["status"] == "COMPLETED" and "Legacy" not in _tables(db, ready.pid)
 
 
 def test_interrupted_worker_is_detected_and_resumed(ready, db):
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     stale = datetime.utcnow() - timedelta(minutes=5)
 
     def die(state):
@@ -583,6 +595,7 @@ def test_sql_error_is_explained_and_auto_fix_recovers(ready, monkeypatch):
     monkeypatch.setattr(medallion, "deploy_medallion_dev", _failing_deploy(
         [f"[DATATYPE_MISMATCH] Cannot cast DATE to INT. token={TOKEN}"], calls))
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     assert ready.view["status"] == "DIAGNOSING_ERROR" and ready.view["status_label"] == "DIAGNOSING"
     card = ready.card["payload"]
     assert card["title"] == "A data type doesn't fit" and card["what_happened"] and card["steps"]
@@ -598,6 +611,7 @@ def test_external_problem_offers_resume_only(ready, monkeypatch):
     calls = []
     monkeypatch.setattr(medallion, "deploy_medallion_dev", _failing_deploy(["[UC_RESOURCE_QUOTA_EXCEEDED] quota"], calls))
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     assert [a["id"] for a in ready.card["payload"]["actions"]] == ["resume"]
     ready.say("I fixed it")
     assert ready.view["status"] == "COMPLETED" and len(calls) == 2
@@ -608,6 +622,7 @@ def test_existing_data_is_replaced_only_by_an_explicit_click(ready, monkeypatch)
     monkeypatch.setattr(medallion, "deploy_medallion_dev", _failing_deploy(
         ["Target demo_dev.bronze.orders already contains 25 rows. FULL_LOAD replacement requires explicit approval."], calls))
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     assert ready.card["payload"]["code"] == "DATA_REPLACEMENT" and ready.card["payload"]["actions"][0]["id"] == "replace_data"
     ready.say("fix it")
     assert ready.view["status"] == "DIAGNOSING_ERROR" and len(calls) == 1
@@ -629,12 +644,14 @@ def test_unexpected_crash_is_shown_with_retry(ready, monkeypatch):
     ready.answer("MigrationDemo")
     assert ready.view["status"] == "FAILED" and ready.card["payload"]["actions"][0]["id"] == "retry"
     ready.answer("retry")
+    ready.answer("use_default")
     assert ready.view["status"] == "COMPLETED"
 
 
 def test_unready_artifacts_and_everything_built_on_them_are_pruned(ready, db):
     """Regression: the report names artifacts by version only, so pruning used to delete nothing."""
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     state = autopilot._load_state(db, ready.view["run_id"])
     ctx = autopilot._Context(db, state)
     artifacts = medallion.list_medallion_artifacts(db, ready.pid, environment="DEV")
@@ -664,6 +681,7 @@ def test_prod_and_destructive_requests_are_refused(ready, databricks, text, repl
 
 def test_prod_run_is_rejected_by_the_engine_too(ready, db):
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     source = db.scalar(select(MigrationSource.id).where(MigrationSource.project_id == ready.pid))
     with pytest.raises(PermissionError, match="never auto-approves"):
         autopilot.start_autopilot_run(db, ready.pid, source, "admin", {"environment": "PROD"})
@@ -684,6 +702,7 @@ def test_llm_prompt_contains_no_secret_and_its_choice_still_needs_confirmation(r
                    {"tool": "filter_objects", "args": {"exclude": ["Customers"]}, "thought": "The user wants fewer tables"}]
         return replies[len(prompts) - 1], "GEMINI", "test"
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     before = _tables(db, ready.pid)
     monkeypatch.setattr(ai_remediation, "provider_status", lambda: {"ready": True})
     monkeypatch.setattr(ai_remediation, "call_structured_llm", provider)
@@ -712,6 +731,7 @@ def test_llm_may_reword_an_error_but_not_unlock_actions(ready, monkeypatch):
     monkeypatch.setattr(agent_brain, "call_llm", lambda prompt, secrets=None, deadline=0: {
         "what_happened": "Databricks has no room left.", "steps": ["Remove old tables."], "actions": [{"id": "replace_data"}]})
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     card = ready.card["payload"]
     assert card["what_happened"] == "Databricks has no room left." and card["explained_by"] == "ai"
     assert [a["id"] for a in card["actions"]] == ["resume"]
@@ -732,6 +752,7 @@ def test_llm_may_reword_an_error_but_not_unlock_actions(ready, monkeypatch):
     ("re-run discovery", "backtrack_stage", {"stage": "DISCOVERY"}),
     ("stop", "pause", {}), ("I fixed it", "resume", {}), ("auto-fix it please", "auto_fix", {}),
     ("show me the tables", "list_objects", {}), ("why did it fail?", "explain_error", {}), ("where are we?", "get_status", {}),
+    ("use prompt: Build Bronze for Customers", "set_studio_prompt", {"prompt": "Build Bronze for Customers"}),
 ])
 def test_rule_based_intents(text, tool, args):
     assert agent_brain.guard(text) is None
@@ -751,5 +772,37 @@ def test_changed_table_structure_never_offers_a_replace(ready, monkeypatch):
     monkeypatch.setattr(medallion, "deploy_medallion_dev", _failing_deploy(
         ["DEV replacement requires explicit destructive approval"], []))
     ready.answer("MigrationDemo")
+    ready.answer("use_default")
     assert [a["id"] for a in ready.card["payload"]["actions"]] == ["resume"]
     assert "never do" in ready.card["payload"]["what_happened"]
+
+
+def test_prompt_native_studio_flow_parses_and_uses_recommended_defaults(ready, db):
+    from app.services import prompt_specification
+    ready.answer("MigrationDemo")
+    assert ready.card["type"] == "choice"
+    ready.answer("use_default")
+    assert ready.view["status"] == "COMPLETED"
+    spec = prompt_specification.latest(db, ready.pid)
+    assert spec is not None and spec["artifacts"]
+    assert {a["layer"] for a in spec["artifacts"]} == {"BRONZE", "SILVER", "GOLD"}
+    assert all(c["status"] == "ANSWERED" for c in spec["clarifications"])
+    assert any("Parsed the Migration Studio prompt" in t for t in ready.texts)
+    ready.say("use prompt: Build Bronze and Silver for Customers only")
+    assert ready.card["type"] == "choice"
+    ready.answer("yes")
+    assert ready.view["status"] == "COMPLETED"
+    updated = prompt_specification.latest(db, ready.pid)
+    assert updated is not None and updated["prompt"] == "Build Bronze and Silver for Customers only"
+
+
+def test_custom_studio_prompt_typed_into_open_card_builds_plan(ready, db):
+    from app.services import prompt_specification
+    ready.answer("MigrationDemo")
+    assert ready.card["type"] == "choice"
+    custom = "Bronze: Ingest Customers and Orders.\nSilver: Create cleaned views vw_customers_clean, vw_orders_clean.\nGold: Build dim_customers and fact_orders."
+    ready.say(custom)
+    assert ready.view["status"] == "COMPLETED"
+    spec = prompt_specification.latest(db, ready.pid)
+    assert spec is not None and spec["prompt"] == custom
+    assert {a["layer"] for a in spec["artifacts"]} == {"BRONZE", "SILVER", "GOLD"}
