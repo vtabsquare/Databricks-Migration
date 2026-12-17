@@ -832,7 +832,7 @@ def _stage_plan_medallion_prompt_native(ctx: _Context) -> dict[str, Any]:
             prompt_text = str(existing["prompt"]).strip()
         else:
             names = [o.object_name for o in objs[:25]]
-            if names:
+            if ctx.options.get("object_filter") and names:
                 tstr = ", ".join(names)
                 silver_views = ", ".join(f"vw_{prompt_specification._snake(n)}_clean" for n in names)
                 prompt_text = (
@@ -841,10 +841,16 @@ def _stage_plan_medallion_prompt_native(ctx: _Context) -> dict[str, Any]:
                     f"Gold: Build dimensional and fact summary tables for {tstr}."
                 )
             else:
+                src_row = ctx.db.get(MigrationSource, ctx.source_id)
+                db_label = (src_row.database_name or src_row.schema_name or "source") if src_row else "source"
+                eng_label = (src_row.engine or "SQL Server") if src_row else "SQL Server"
                 prompt_text = (
-                    "Bronze: Ingest all discovered raw tables.\n"
-                    "Silver: Create cleaned views for all discovered tables.\n"
-                    "Gold: Build dimensional and fact summary tables for all discovered tables."
+                    f"Migrate the {eng_label} database {db_label} to Databricks DEV. "
+                    "Bronze: Ingest all discovered source tables into Delta Lake with 100% schema fidelity and raw auditing. "
+                    "Silver: Create cleaned and conformed views for all tables with canonical column naming, deduplication, and data quality validation; "
+                    "create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys. "
+                    "Gold: Construct a dimensional star schema with conformed dimension tables, line-item fact tables with dimensional foreign keys, "
+                    "and monthly executive KPI aggregation marts."
                 )
 
     spec = prompt_specification.submit(
