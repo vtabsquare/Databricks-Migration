@@ -169,6 +169,8 @@ def rules(message: str, view: dict[str, Any]) -> dict[str, Any] | None:
                     r"i(?: have|'ve)? fixed it)(?: .{0,20})?", low):
         return {"tool": "resume", "args": {}}
 
+    if re.search(r"\b(?:start|create|open|new)\b.*\bproject\b", low) or low in {"new project", "start a new project"}:
+        return {"tool": "backtrack_stage", "args": {"stage": "PROJECT"}}
     if re.search(r"\b(?:go back|back to|backtrack|return to|start over|change|redo|switch|re-?run)\b", low):
         if re.search(r"\b(?:start over|project)\b", low):
             return {"tool": "backtrack_stage", "args": {"stage": "PROJECT"}}

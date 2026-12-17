@@ -750,6 +750,7 @@ def test_llm_may_reword_an_error_but_not_unlock_actions(ready, monkeypatch):
     ("Go back and change source", "backtrack_stage", {"stage": "SOURCE"}),
     ("go back to databricks setup", "backtrack_stage", {"stage": "ENVIRONMENT"}),
     ("start over", "backtrack_stage", {"stage": "PROJECT"}),
+    ("start a new project", "backtrack_stage", {"stage": "PROJECT"}),
     ("re-run discovery", "backtrack_stage", {"stage": "DISCOVERY"}),
     ("stop", "pause", {}), ("I fixed it", "resume", {}), ("auto-fix it please", "auto_fix", {}),
     ("show me the tables", "list_objects", {}), ("why did it fail?", "explain_error", {}), ("where are we?", "get_status", {}),
