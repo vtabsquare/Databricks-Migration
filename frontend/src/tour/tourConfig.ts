@@ -23,7 +23,26 @@ export interface TourStep {
 }
 
 export const TOUR_STEPS: TourStep[] = [
-  // Stage 1: Projects (Steps 1 & 2)
+  // Stage 1: Projects (Steps 0, 1 & 2)
+  {
+    id: "step-0-ai-agent",
+    stage: "Projects",
+    stageNumber: 1,
+    stepNumber: 1,
+    totalSteps: 10,
+    element: '[data-tour="start-ai-agent-btn"]',
+    popover: {
+      title: "Start AI Agent (Migration Co-Pilot)",
+      description:
+        "Want an interactive end-to-end guide? Click Start AI Agent to open the Migration Co-Pilot, which automates Databricks setup, local source pairing, Prompt-Native Medallion SQL, DEV deployment, and post-PROD refresh scheduling.",
+      side: "bottom",
+      align: "end",
+    },
+    actionType: "info",
+    nextBtnText: "Next: Manual Setup →",
+    disableBack: true,
+    condition: (context: any) => !context.isDemoAccount,
+  },
   {
     id: "step-1-new-project",
     stage: "Projects",
@@ -227,10 +246,10 @@ export const TOUR_STEPS: TourStep[] = [
     stageNumber: 3,
     stepNumber: 3,
     totalSteps: 9,
-    element: '[data-tour="add-source-btn"]',
+    element: '[data-tour="add-source-btn"], [data-tour="add-source-header-btn"]',
     popover: {
       title: "Add Data Source",
-      description: "Click Add Source to register your database connection profile (SQL Server, PostgreSQL, MySQL, or Oracle) to begin migration.",
+      description: "Click Add Source to register your database connection profile (SQL Server, PostgreSQL, MySQL, Oracle, Snowflake, or Hive) to begin migration.",
       side: "bottom",
       align: "center",
     },
@@ -246,17 +265,16 @@ export const TOUR_STEPS: TourStep[] = [
     stageNumber: 3,
     stepNumber: 3,
     totalSteps: 9,
-    element: '[data-tour="connector-agent-btn"]',
+    element: '[data-tour="add-source-btn"], [data-tour="add-source-header-btn"]',
     popover: {
-      title: "Local Connector Agent – Guided Tour",
+      title: "Local Connector Agent – Guided Setup",
       description:
-        "Step 1 – Open Connector Agent: Click the Connector Agent option to open registration.\nStep 2 – Generate Token: Click 'Generate a New Token' for a secure token.\nStep 3 – Download Connector: Download the EXE & ENV files.\nStep 4 – Register: Run the agent on your machine.\nStep 5 – Verify Sources: Check your sources at localhost:8585.\nStep 6 – Verify Connection: Confirm setup before testing.\n\nImportant: Whenever you add a new data source, download and apply the latest ENV configuration so the Local Connector receives the updated source credentials.",
+        "When adding a local database, the Studio pairs a lightweight Local Connector Agent:\nStep 1 – Generate Token & Download Bundle: Download migration-agent.exe and agent.env (or the paired ZIP from Migration Co-Pilot).\nStep 2 – Run Locally: Launch migration-agent.exe in the same folder; it connects outbound over HTTPS.\nStep 3 – Live Heartbeat: Your source status updates directly inside the Studio UI (no separate local web hub needed).\nStep 4 – Test Connection: Verify 4/4 readiness checks before Discovery.",
       side: "bottom",
       align: "end",
     },
-    actionType: "click",
-    actionHint: "Open Connector Agent, then generate a registration token",
-    advanceOnEvent: "connector:token-generated",
+    actionType: "info",
+    actionHint: "Review the Local Connector flow, then click Next",
     disableBack: false,
     scrollIntoView: true,
   },
@@ -377,14 +395,10 @@ export const TOUR_STEPS: TourStep[] = [
     <div style="background: #f0fdf4; border: 1.5px solid #86efac; border-left: 5px solid #16a34a; border-radius: 9px; padding: 10px 14px;">
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
         <span style="background: #16a34a; color: #ffffff; font-weight: 800; font-size: 11px; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;">3</span>
-        <span style="font-size: 13.5px; font-weight: 800; color: #14532d;">View Live Streaming Logs:</span>
+        <span style="font-size: 13.5px; font-weight: 800; color: #14532d;">Verify Live Status in the Studio:</span>
       </div>
-      <div style="font-size: 13px; font-weight: 700; color: #166534; padding-left: 30px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
-        <span>The agent streams logs and status at:</span>
-        <a href="http://localhost:8585" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="display: inline-flex; align-items: center; gap: 5px; background: #16a34a; color: #ffffff; padding: 3px 10px; border-radius: 6px; font-weight: 800; text-decoration: none; font-size: 12px; box-shadow: 0 2px 4px rgba(22, 163, 74, 0.25);">
-          <span style="width: 7px; height: 7px; border-radius: 50%; background: #86efac; display: inline-block;"></span>
-          http://localhost:8585 ↗
-        </a>
+      <div style="font-size: 13px; font-weight: 700; color: #166534; padding-left: 30px;">
+        Once running, the agent connects outbound over HTTPS and updates your <strong>Connector Online</strong> status directly inside Migration Factory &amp; Migration Co-Pilot.
       </div>
     </div>
   </div>
@@ -627,7 +641,7 @@ export const TOUR_STEPS: TourStep[] = [
     element: '[data-tour="studio-validate-databricks-btn"]',
     popover: {
       title: "Step 7: Review Artifacts & Validate in Databricks",
-      description: "Artifacts synthesized! Review the 38 Medallion artifacts in the Inline Reviews panel on the right, and click 'Validate in Databricks' here to test against Databricks target schemas.",
+      description: "Artifacts synthesized! Review the generated Medallion artifacts in the Inline Reviews panel on the right, and click 'Validate in Databricks' here to test against Databricks target schemas.",
       side: "bottom",
       align: "start",
     },

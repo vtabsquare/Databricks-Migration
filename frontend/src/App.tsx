@@ -6983,6 +6983,7 @@ function AppInner({
                       type="button"
                       className="btn-start-agent"
                       data-testid="agent-copilot-start"
+                      data-tour="start-ai-agent-btn"
                       onClick={() => {
                         setAgentOpen(true);
                         setAgentStartSignal((n) => n + 1);

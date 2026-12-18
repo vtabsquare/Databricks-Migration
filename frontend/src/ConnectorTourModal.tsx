@@ -70,17 +70,17 @@ export const ConnectorTourModal: React.FC<ConnectorTourModalProps> = ({
   const steps: TourStepItem[] = [
     {
       step: 1,
-      title: "Step 1 – Open Connector Agent",
-      subtitle: "Locate and open the connector registration settings",
+      title: "Step 1 – Open Add Source / Connector Setup",
+      subtitle: "Configure your local database and connector pairing",
       badge: "Action Required",
       icon: <Settings size={22} className="text-blue-500" />,
-      summary: "Click the Connector Agent option to open the connector registration page.",
+      summary: "Click '+ Add Source' (or start Migration Co-Pilot) to register your local database and pair the connector.",
       details: [
-        "In the Sources table, each registered database row has a dedicated 'Connector Agent' button under the Actions column.",
-        "Clicking this button opens the local agent configuration modal specifically bound to that source instance.",
-        "From here, you can manage tokens, inspect live heartbeat telemetry, and download execution bundles.",
+        "In Stage 3: Sources, click '+ Add Source' to enter your database engine and host details, or let Migration Co-Pilot guide you.",
+        "For local databases, the Studio automatically prepares a paired registration token and connector bundle.",
+        "From here, you can manage tokens, inspect live heartbeat telemetry, and download the execution bundle.",
       ],
-      visualHint: "Actions Column → ⚙️ Connector Agent",
+      visualHint: "Sources Header → [ + Add Source ]",
       actionButton: onOpenConnectorAgent
         ? {
             label: "Open Connector Agent Now",
@@ -139,17 +139,17 @@ export const ConnectorTourModal: React.FC<ConnectorTourModalProps> = ({
     },
     {
       step: 5,
-      title: "Step 5 – Verify Your Data Sources",
-      subtitle: "Check source sync in the local dashboard",
+      title: "Step 5 – Verify Live Agent Status in Studio",
+      subtitle: "Check source sync directly in Migration Factory",
       badge: "Telemetry",
       icon: <Database size={22} className="text-cyan-500" />,
-      summary: "Once registration is successful, open the Local Connector application. You should see the data sources you added in the web application.",
+      summary: "Once migration-agent.exe is running locally, its live connection status streams directly into the Studio UI.",
       details: [
-        "Upon launch, the Local Connector automatically opens your browser to the local management hub at http://localhost:8585.",
-        "Verify that your registered database profiles (e.g., PostgreSQL, SQL Server) appear active with 'ONLINE & STREAMING' status.",
-        "The web application's status pill will synchronously turn green to reflect 'Connector Online (Ready)'.",
+        "No separate local browser hub is needed — the agent connects outbound over HTTPS directly to Migration Factory.",
+        "Verify that your registered database profile appears active with 'ONLINE' / 'Ready' status in Stage 3: Sources or inside Migration Co-Pilot.",
+        "The web application's status indicator will synchronously turn green to reflect 'Connector Online (Ready)'.",
       ],
-      visualHint: "Browser → http://localhost:8585 (Local Agent Hub)",
+      visualHint: "Studio UI → Stage 3: Sources / Migration Co-Pilot (Online)",
     },
     {
       step: 6,

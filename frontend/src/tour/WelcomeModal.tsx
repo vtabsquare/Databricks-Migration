@@ -98,7 +98,7 @@ export function WelcomeModal({ isOpen, onStart, onSkip }: WelcomeModalProps) {
             color: "#64748b",
           }}
         >
-          Want a quick 1-minute tour? We'll spotlight the essential controls across <strong>Projects</strong>, <strong>Sources</strong>, and <strong>Discovery</strong> to get your migration pipeline up and running.
+          Want a quick 1-minute tour? We'll spotlight the essential controls across <strong>Migration Co-Pilot</strong>, <strong>Projects</strong>, <strong>Sources</strong>, and <strong>Migration Studio</strong> to get your pipeline running.
         </p>
 
         <div
