@@ -33,7 +33,7 @@ LOCAL_ENGINES = {"SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "HIVE"}
 DRAFT_STATUS = "DRAFT"
 ACTIVE_STATUS = "ACTIVE"
 DRAFT_TTL = timedelta(hours=24)
-AGENT_PREFLIGHT_TIMEOUT_SECONDS = 30
+AGENT_PREFLIGHT_TIMEOUT_SECONDS = 90
 AGENT_TIMEOUT_HINT = "Local Connector Agent did not respond. Ensure migration-agent is running and click Re-Check."
 UNIVERSAL_PREFIX = "project:"
 
