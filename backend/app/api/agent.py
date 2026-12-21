@@ -143,25 +143,55 @@ def agent_latest(project_id: str, db: Session = Depends(get_db), user=Depends(au
 # ------------------------------------------------------------------------------------------------
 # Single-ZIP local agent
 # ------------------------------------------------------------------------------------------------
-LAUNCHER = "\r\n".join([
-    "@echo off",
-    "setlocal",
-    "title Migration AI Studio - Local Agent",
-    "cd /d \"%~dp0\"",
-    "rem agent.env next to this file is the only configuration: ignore values left over from an older agent.",
-    "for /f \"tokens=1 delims==\" %%V in ('set CONNECTOR_ 2^>nul') do set \"%%V=\"",
-    "if not exist \"migration-agent.exe\" (",
-    "  echo migration-agent.exe is missing. Extract the whole ZIP first, then open this file again.",
-    "  pause",
-    "  exit /b 1",
-    ")",
-    "echo Starting the Migration Agent. Keep this window open during the migration.",
-    "\"migration-agent.exe\"",
-    "echo.",
-    "echo The Migration Agent has stopped.",
-    "pause",
-    "",
-])
+DEFAULT_AGENT_EXE_URL = (
+    "https://raw.githubusercontent.com/vtabsquare/Databricks-Migration/main/backend/app/bin/migration-agent.exe"
+)
+
+
+def _agent_exe_url() -> str:
+    return (os.getenv("AGENT_EXE_DOWNLOAD_URL") or DEFAULT_AGENT_EXE_URL).strip()
+
+
+def _launcher_script(exe_url: str) -> str:
+    return "\r\n".join([
+        "@echo off",
+        "setlocal",
+        "title Migration AI Studio - Local Agent",
+        "cd /d \"%~dp0\"",
+        "echo ============================================================",
+        "echo   Migration AI Studio - Local Agent Launcher",
+        "echo ============================================================",
+        "echo.",
+        "rem agent.env next to this file is the only configuration: ignore values left over from an older agent.",
+        "for /f \"tokens=1 delims==\" %%V in ('set CONNECTOR_ 2^>nul') do set \"%%V=\"",
+        "if not exist \"migration-agent.exe\" (",
+        "  echo migration-agent.exe not found in this folder.",
+        "  echo Downloading migration-agent.exe ^(64.34 MB^) from GitHub...",
+        "  echo.",
+        f"  curl.exe -fL --retry 2 -o \"migration-agent.exe.part\" \"{exe_url}\"",
+        "  if errorlevel 1 (",
+        f"    powershell -NoProfile -Command \"try {{ Invoke-WebRequest -Uri '{exe_url}' -OutFile 'migration-agent.exe.part' -UseBasicParsing; exit 0 }} catch {{ exit 1 }}\"",
+        "  )",
+        "  if errorlevel 1 (",
+        "    if exist \"migration-agent.exe.part\" del /f /q \"migration-agent.exe.part\"",
+        "    echo.",
+        "    echo Failed to download migration-agent.exe automatically.",
+        f"    echo Please download it manually from: {exe_url}",
+        "    echo Place migration-agent.exe in this folder next to agent.env and run this file again.",
+        "    pause",
+        "    exit /b 1",
+        "  )",
+        "  move /y \"migration-agent.exe.part\" \"migration-agent.exe\" >nul",
+        "  echo.",
+        "  echo Download complete!",
+        ")",
+        "echo Starting the Migration Agent. Keep this window open during the migration.",
+        "\"migration-agent.exe\"",
+        "echo.",
+        "echo The Migration Agent has stopped.",
+        "pause",
+        "",
+    ])
 
 
 def _agent_exe() -> Path | None:
@@ -183,16 +213,19 @@ def _studio_url(request: Request) -> str:
 
 
 @router.get("/projects/{project_id}/agent/download-bundle")
-def agent_download_bundle(project_id: str, request: Request, db: Session = Depends(get_db), user=Depends(auth)):
-    """One ZIP with the agent, its pairing file and a launcher.
+def agent_download_bundle(project_id: str, request: Request, include_exe: bool = False,
+                          db: Session = Depends(get_db), user=Depends(auth)):
+    """Lightweight ZIP with agent.env and a smart launcher (auto-downloads migration-agent.exe from CDN).
 
+    Pass ``?include_exe=true`` (or set ``BUNDLE_INCLUDE_EXE=true``) to embed the 64 MB executable directly.
     This pairs a new agent token (the previous one stops working), so although it is a GET it needs write access.
     """
     if user.get("project_role") == "VIEWER":
         raise HTTPException(403, "Project viewer role cannot pair a migration agent")
     connectors.admin(user)
-    exe = _agent_exe()
-    if exe is None:
+    embed_exe = include_exe or os.getenv("BUNDLE_INCLUDE_EXE", "").strip().lower() in {"1", "true", "yes"}
+    exe = _agent_exe() if embed_exe else None
+    if embed_exe and exe is None:
         raise HTTPException(503, "migration-agent.exe is missing on the server (backend/app/bin). Ask your administrator to add it.")
     token = connectors.universal_register(project_id, db, user)["token"]
     config = ("# Migration AI Studio - local agent. Keep this file private: it is the key to this project's agent.\r\n"
@@ -200,13 +233,15 @@ def agent_download_bundle(project_id: str, request: Request, db: Session = Depen
               f"CONNECTOR_SOURCE={universal_connector_id(project_id)}\r\n"
               "CONNECTOR_MODE=UNIVERSAL\r\n"
               f"CONNECTOR_TOKEN={token}\r\n")
+    launcher = _launcher_script(_agent_exe_url())
     handle, path = tempfile.mkstemp(suffix=".zip")
     try:
-        # Stored, not compressed: the executable doesn't shrink and this keeps the download immediate.
+        # Stored, not compressed: keeps the bundle instant and memory-light.
         with os.fdopen(handle, "wb") as raw, zipfile.ZipFile(raw, "w", zipfile.ZIP_STORED) as bundle:
-            bundle.write(exe, "migration-agent.exe")
+            if exe is not None:
+                bundle.write(exe, "migration-agent.exe")
             bundle.writestr("agent.env", config)
-            bundle.writestr("Start_Migration_Agent.bat", LAUNCHER)
+            bundle.writestr("Start_Migration_Agent.bat", launcher)
     except Exception:
         Path(path).unlink(missing_ok=True)
         raise

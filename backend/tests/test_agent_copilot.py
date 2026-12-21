@@ -302,19 +302,27 @@ def test_download_bundle_holds_agent_pairing_and_launcher(client, auth_headers, 
     response = client.get(url, headers={**auth_headers, "host": "studio.example.com"})
     assert response.status_code == 200 and "migration-agent-bundle.zip" in response.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
-        assert sorted(bundle.namelist()) == ["Start_Migration_Agent.bat", "agent.env", "migration-agent.exe"]
-        assert bundle.read("migration-agent.exe") == b"MZ-fake-agent"
+        assert sorted(bundle.namelist()) == ["Start_Migration_Agent.bat", "agent.env"]
         config = dict(line.split("=", 1) for line in bundle.read("agent.env").decode().splitlines() if "=" in line)
         launcher = bundle.read("Start_Migration_Agent.bat").decode()
     assert config["CONNECTOR_URL"] == "https://studio.example.com" and config["CONNECTOR_MODE"] == "UNIVERSAL"
     assert config["CONNECTOR_SOURCE"] == f"project:{pid}" and "migration-agent.exe" in launcher
+    assert "raw.githubusercontent.com/vtabsquare/Databricks-Migration" in launcher
+
+    full = client.get(f"{url}?include_exe=true", headers={**auth_headers, "host": "studio.example.com"})
+    assert full.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(full.content)) as bundle:
+        assert sorted(bundle.namelist()) == ["Start_Migration_Agent.bat", "agent.env", "migration-agent.exe"]
+        assert bundle.read("migration-agent.exe") == b"MZ-fake-agent"
+        config = dict(line.split("=", 1) for line in bundle.read("agent.env").decode().splitlines() if "=" in line)
 
     beat = client.post("/api/connector/heartbeat", headers={"Authorization": f"Bearer {config['CONNECTOR_TOKEN']}", "X-Connector-Instance": "pc-1"})
     assert beat.status_code == 200 and universal_agent_info(pid, db)["status"] == "ONLINE"
 
     monkeypatch.setattr(agent_api, "_agent_exe", lambda: None)
-    assert client.get(url, headers=auth_headers).status_code == 503
+    assert client.get(f"{url}?include_exe=true", headers=auth_headers).status_code == 503
     assert universal_agent_info(pid)["status"] == "ONLINE"  # a failed download must not unpair a working agent
+    assert client.get(url, headers=auth_headers).status_code == 200
 
 
 def test_project_viewer_cannot_pair_an_agent(client, auth_headers, db):
