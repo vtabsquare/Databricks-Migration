@@ -69,6 +69,8 @@
 .acp-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; border: 1px solid transparent; background: none; }
 .acp-panel .acp-icon { color: var(--acp-soft); }
 .acp-icon:hover:not(:disabled) { background: var(--acp-accent-soft); }
+.acp-close-btn { border-color: var(--acp-line); background: var(--acp-raised); color: var(--acp-text); }
+.acp-close-btn:hover:not(:disabled) { border-color: var(--acp-accent); color: var(--acp-accent); }
 
 .acp-avatar { position: relative; display: inline-grid; place-items: center; flex: none; border-radius: 50%; color: #e0e7ff; background: linear-gradient(140deg, #2563eb, #6d28d9); }
 .acp-avatar svg { width: 82%; height: 82%; }
@@ -233,6 +235,7 @@
 .acp-quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .acp-quick button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--acp-line); background: var(--acp-raised); }
 .acp-quick button:hover:not(:disabled) { border-color: var(--acp-accent); }
+.acp-quick button.acp-new-conv { border-color: rgba(37, 99, 235, 0.35); background: var(--acp-accent-soft); color: var(--acp-accent); font-weight: 600; }
 .acp-quick svg { color: var(--acp-violet); }
 .acp-composer form { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 13px; border-radius: 15px; border: 1px solid var(--acp-line); background: var(--acp-raised); }
 .acp-composer form:focus-within { border-color: var(--acp-accent); box-shadow: 0 0 0 3px var(--acp-accent-soft); }

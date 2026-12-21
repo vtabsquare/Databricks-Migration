@@ -492,6 +492,7 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
   const [menu, setMenu] = useState(false);
   const viewRef = useRef<AgentView | null>(null);
   const shownPage = useRef(0);
+  const panelRef = useRef<HTMLElement>(null);
   const streamRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
@@ -626,6 +627,18 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
   useEffect(() => {
     if (open) inputRef.current?.focus({ preventScroll: true });
   }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (panelRef.current?.contains(target)) return;
+      if (target.closest('[data-testid="agent-copilot-start"], [data-testid="agent-copilot-toggle"]')) return;
+      onOpenChange(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [open, onOpenChange]);
   useLayoutEffect(() => {
     const box = inputRef.current;
     if (!box) return;
@@ -673,16 +686,14 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
   }
 
   return (
-    <aside className="acp-panel" data-testid="agent-copilot-drawer" aria-label="Migration Co-Pilot">
+    <aside ref={panelRef} className="acp-panel" data-testid="agent-copilot-drawer" aria-label="Migration Co-Pilot">
       <div className="acp-head">
         <Avatar tone={tone} />
         <div className="acp-title">
           <h3>Migration Co-Pilot</h3>
           <span className={`acp-status tone-${tone}`} data-testid="agent-status" role="status">{view?.stopping ? "PAUSING" : view?.status_label || "STARTING"}</span>
         </div>
-        <button type="button" className="acp-icon" title="Start a new conversation" aria-label="Start a new conversation"
-          disabled={loading || Boolean(view?.job)} onClick={() => void start(true)}><Plus size={17} /></button>
-        <button type="button" className="acp-icon" title="Minimize" aria-label="Minimize" onClick={() => onOpenChange(false)}><Minus size={17} /></button>
+        <button type="button" className="acp-icon acp-close-btn" title="Minimize Co-Pilot" aria-label="Minimize" onClick={() => onOpenChange(false)}><X size={16} /></button>
       </div>
 
       {view && (
@@ -745,6 +756,8 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
       <div className="acp-composer">
         {view && (
           <div className="acp-quick">
+            <button type="button" className="acp-new-conv" title="Start a new conversation" aria-label="Start a new conversation"
+              disabled={loading || Boolean(view?.job)} onClick={() => void start(true)}><Plus size={12} />Start New Conversation</button>
             {view.quick_chips.map((c) => <button key={c} type="button" disabled={sending || view.thinking} onClick={() => void send(c)}><Sparkles size={11} />{c}</button>)}
           </div>
         )}

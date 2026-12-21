@@ -81,7 +81,25 @@ export async function downloadApi(path: string, filenameFallback = 'migration-lo
     const h = new Headers();
     if (token()) h.set('Authorization', `Bearer ${token()}`);
     h.set('X-Workspace-Id', getDeviceWorkspaceId());
-    const r = await fetch(`${API}${path}`, { headers: h });
+    let r: Response | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        r = await fetch(`${API}${path}`, { headers: h });
+        break;
+      } catch (err) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          continue;
+        }
+        const msg = err instanceof Error ? err.message : '';
+        throw new Error(
+          /failed to fetch|network/i.test(msg)
+            ? 'Download interrupted (server busy or connection dropped). Click "Download again" to retry.'
+            : msg || 'Download failed'
+        );
+      }
+    }
+    if (!r) throw new Error('Download failed');
     if (!r.ok) {
       const payload = await r.json().catch(() => ({ detail: r.statusText }));
       throw new Error(payload.detail || r.statusText);
