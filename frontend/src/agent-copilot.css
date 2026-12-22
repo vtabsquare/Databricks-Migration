@@ -1,10 +1,10 @@
 /* Migration Co-Pilot: docked panel, toggle pill and "working" banner. Light and dark follow :root[data-theme]. */
 :root {
   --acp-width: 480px;
-  --acp-bg: rgba(255, 255, 255, 0.86);
-  --acp-raised: rgba(255, 255, 255, 0.94);
-  --acp-sunken: rgba(241, 245, 249, 0.85);
-  --acp-line: rgba(148, 163, 184, 0.38);
+  --acp-bg: linear-gradient(155deg, rgba(224, 244, 253, 0.96) 0%, rgba(235, 247, 254, 0.95) 55%, rgba(254, 252, 214, 0.92) 100%);
+  --acp-raised: rgba(255, 255, 248, 0.92);
+  --acp-sunken: rgba(217, 236, 248, 0.72);
+  --acp-line: rgba(125, 180, 218, 0.42);
   --acp-text: #0f172a;
   --acp-soft: #51607a;
   --acp-accent: #2563eb;
@@ -57,9 +57,59 @@
 .acp-panel code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; background: none; color: inherit; padding: 0; }
 @keyframes acp-in { from { transform: translateX(28px); opacity: 0; } }
 
-/* Split view: the page keeps its own space beside the panel. */
+/* Split view: the page keeps its own space beside the panel (only when docked, not expanded modal). */
 @media (min-width: 1180px) {
-  .shell.agent-docked .main-full { margin-right: var(--acp-width); }
+  .shell.agent-docked:not(:has(.acp-panel.is-expanded)) .main-full { margin-right: var(--acp-width); }
+}
+
+/* Keep phase stage cards on one horizontal line while Co-Pilot is docked open */
+.shell.agent-docked:not(:has(.acp-panel.is-expanded)) .wps-stages-row {
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+}
+.shell.agent-docked:not(:has(.acp-panel.is-expanded)) .wps-stage-connector {
+  width: 14px;
+  min-width: 8px;
+  flex-shrink: 0;
+}
+.shell.agent-docked:not(:has(.acp-panel.is-expanded)) .wps-stage-card {
+  padding: 6px 10px;
+  gap: 7px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.shell.agent-docked:not(:has(.acp-panel.is-expanded)) .wps-stage-sub {
+  display: none;
+}
+.shell.agent-docked:not(:has(.acp-panel.is-expanded)) .wps-stage-title {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Centered expanded modal mode for Co-Pilot */
+.acp-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 989;
+  background: rgba(2, 6, 23, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.acp-panel.is-expanded {
+  inset: 5vh auto 5vh 50%;
+  transform: translateX(-50%);
+  width: min(860px, 94vw);
+  height: 90vh;
+  border-radius: 18px;
+  border: 1px solid var(--acp-line);
+  box-shadow: 0 24px 64px rgba(2, 6, 23, 0.32);
+  animation: acp-expand-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes acp-expand-in {
+  from { opacity: 0; transform: translateX(-50%) scale(0.96); }
 }
 
 /* Header */

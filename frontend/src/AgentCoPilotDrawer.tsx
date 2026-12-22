@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  ArrowUp, Brain, Check, ChevronRight, CircleAlert, Cloud, Database, Download, ExternalLink, FileKey, Filter, Lock, Minus,
+  ArrowUp, Brain, Check, ChevronRight, CircleAlert, Cloud, Database, Download, ExternalLink, FileKey, Filter, Lock, Maximize2, Minimize2, Minus,
   Plug, Plus, Rocket, RotateCcw, Scale, Search, ShieldCheck, Sparkles, Square, Wrench, X, Zap,
 } from "lucide-react";
 import { api, downloadApi } from "./api";
@@ -122,13 +122,23 @@ function Avatar({ tone, size = 38 }: { tone: string; size?: number }) {
   );
 }
 
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  return `${m}m ${s}s`;
+}
+
 function Thought({ thought }: { thought: NonNullable<Message["thought"]> }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="acp-thought">
       <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <ChevronRight size={13} className={open ? "is-open" : ""} />
-        <span>{thought.seconds >= 0.1 ? `Thought for ${thought.seconds.toFixed(1)}s` : "Thought briefly"} · {thought.summary}</span>
+        <span>{thought.seconds >= 0.1 ? `Thought for ${formatDuration(thought.seconds)}` : "Thought briefly"} · {thought.summary}</span>
       </button>
       {open && <ul>{thought.details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
     </div>
@@ -149,7 +159,7 @@ function ToolExecutionPill({ tool }: { tool: Tool }) {
     <div className={`acp-tool is-${tool.status}`} title={tool.note}>
       <Icon size={14} />
       <span className="acp-tool-label">{tool.label}{tool.status === "running" ? "…" : ""}</span>
-      {seconds !== undefined && seconds > 0 && <span className="acp-tool-time">{seconds.toFixed(1)}s</span>}
+      {seconds !== undefined && seconds > 0 && <span className="acp-tool-time">{formatDuration(seconds)}</span>}
       {tool.status === "done" && <Check size={14} aria-label="done" />}
       {tool.status === "failed" && <X size={14} aria-label="failed" />}
       {tool.status === "stopped" && <Square size={11} aria-label="stopped" />}
@@ -490,6 +500,7 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState("");
   const [menu, setMenu] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const viewRef = useRef<AgentView | null>(null);
   const shownPage = useRef(0);
   const panelRef = useRef<HTMLElement>(null);
@@ -686,15 +697,26 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
   }
 
   return (
-    <aside ref={panelRef} className="acp-panel" data-testid="agent-copilot-drawer" aria-label="Migration Co-Pilot">
-      <div className="acp-head">
-        <Avatar tone={tone} />
-        <div className="acp-title">
-          <h3>Migration Co-Pilot</h3>
-          <span className={`acp-status tone-${tone}`} data-testid="agent-status" role="status">{view?.stopping ? "PAUSING" : view?.status_label || "STARTING"}</span>
+    <>
+      {expanded && <div className="acp-backdrop" aria-hidden="true" onClick={() => setExpanded(false)} />}
+      <aside ref={panelRef} className={`acp-panel${expanded ? " is-expanded" : ""}`} data-testid="agent-copilot-drawer" aria-label="Migration Co-Pilot">
+        <div className="acp-head">
+          <Avatar tone={tone} />
+          <div className="acp-title">
+            <h3>Migration Co-Pilot</h3>
+            <span className={`acp-status tone-${tone}`} data-testid="agent-status" role="status">{view?.stopping ? "PAUSING" : view?.status_label || "STARTING"}</span>
+          </div>
+          <button
+            type="button"
+            className="acp-icon acp-close-btn"
+            title={expanded ? "Dock to side panel" : "Expand to center"}
+            aria-label={expanded ? "Dock to side panel" : "Expand to center"}
+            onClick={() => setExpanded((e) => !e)}
+          >
+            {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+          <button type="button" className="acp-icon acp-close-btn" title="Minimize Co-Pilot" aria-label="Minimize" onClick={() => { setExpanded(false); onOpenChange(false); }}><X size={16} /></button>
         </div>
-        <button type="button" className="acp-icon acp-close-btn" title="Minimize Co-Pilot" aria-label="Minimize" onClick={() => onOpenChange(false)}><X size={16} /></button>
-      </div>
 
       {view && (
         <div className="acp-context">
@@ -775,5 +797,6 @@ export default function AgentCoPilotDrawer({ open, onOpenChange, startSignal, pr
         </form>
       </div>
     </aside>
+    </>
   );
 }
