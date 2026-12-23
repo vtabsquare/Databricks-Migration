@@ -1,4 +1,5 @@
 import { motion, type Variants } from "framer-motion";
+import BrandLogo from "./BrandLogo";
 import {
   ArrowRight,
   Database,
@@ -159,7 +160,7 @@ export default function LandingPage({ onLaunch }: LandingPageProps) {
       {/* Top Navbar */}
       <header className="landing-navbar">
         <div className="landing-brand">
-          <div className="landing-brandmark">MF</div>
+          <BrandLogo size={38} />
           <div className="landing-brand-text">
             <span className="brand-title">Databricks Migration AI Studio</span>
             <span className="brand-subtitle">Intelligent Lakehouse Modernization</span>

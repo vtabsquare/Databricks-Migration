@@ -1,4 +1,5 @@
 import { finiteCount } from './stateMetrics';
+import BrandLogo from "./BrandLogo";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { api, api as requestApi, downloadApi, subscribeApiActivity } from "./api";
 import {
@@ -756,7 +757,7 @@ function Login({ done, onBack }: { done: () => void; onBack?: () => void }) {
       {/* Left Hero Panel (App Existing Dark Navy Palette) */}
       <div className="login-hero">
         <div className="login-hero-brand">
-          <div className="brandmark" style={{ width: 34, height: 34, fontSize: 13 }}>MF</div>
+          <BrandLogo size={36} />
           <span>Migration Studio</span>
         </div>
 
@@ -5017,7 +5018,7 @@ function AppInner({
     <div className={`shell with-sidebar ${sidebarCollapsed ? "collapsed" : ""} ${sidebarAnimating ? "sidebar-animating" : ""} ${agentOpen ? "agent-docked" : ""}`}>
       <aside className="app-sidebar">
         <div className="brand" style={{ cursor: "pointer" }} onClick={() => setPage("Projects")}>
-          <div className="brandmark">VT</div>
+          <BrandLogo size={38} />
           <div className="brandcopy">
             <b>Migration Factory</b>
             <span className="sidebar-enterprise-tag">Enterprise</span>
